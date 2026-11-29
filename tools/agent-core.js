@@ -296,17 +296,22 @@ class AgentSession {
 
   async pumpFrame(force) {
     if (this.closed) return;
-    if (this.framesInFlight >= MAX_FRAMES_IN_FLIGHT) return; // resumed by the next ack
     try {
+      // Status goes out even while frames are backed up.
+      const status = this.host.status();
+      if (status.desktop !== this.lastDesktop) {
+        this.lastDesktop = status.desktop;
+        force = true;
+        await this.sendJson({ t: 'status', ...status });
+      }
+      if (this.framesInFlight >= MAX_FRAMES_IN_FLIGHT) {
+        this.scheduleFrame(250); // resumed sooner by the next ack
+        return;
+      }
       const frame = await this.host.capture({ ...this.view, force });
       if (frame) {
         this.framesInFlight++;
         await this.send(encodeFrame({ id: ++this.frameId, ...frame }));
-      }
-      const status = this.host.status();
-      if (status.desktop !== this.lastDesktop) {
-        this.lastDesktop = status.desktop;
-        await this.sendJson({ t: 'status', ...status });
       }
     } catch (err) {
       this.agent.log(`[session] capture failed: ${err.message}`);

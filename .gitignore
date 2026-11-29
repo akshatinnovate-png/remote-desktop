@@ -3,3 +3,6 @@ data/
 tools/.mock-agent.json
 *.log
 .DS_Store
+build/
+bin/
+obj/
