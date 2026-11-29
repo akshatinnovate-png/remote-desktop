@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1115">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Remote Desktop</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/js/app.js"></script>
+</head>
+<body>
+  <!-- ===== Connect screen ===== -->
+  <main id="connect-view" class="view">
+    <div class="connect-inner">
+      <header class="brand">
+        <img src="/icon.svg" alt="" width="44" height="44">
+        <div>
+          <h1>Remote Desktop</h1>
+          <p class="muted">Control your PC from this phone</p>
+        </div>
+      </header>
+
+      <form id="connect-form" class="card" autocomplete="off" novalidate>
+        <label for="code-input">PC code</label>
+        <input id="code-input" name="code" inputmode="numeric" autocomplete="off" placeholder="123 456 789" maxlength="11" required>
+        <label for="password-input">Password</label>
+        <div class="password-row">
+          <input id="password-input" name="password" type="password" autocomplete="current-password" placeholder="Set on the PC" required>
+          <button type="button" id="toggle-password" class="ghost small" aria-label="Show password">Show</button>
+        </div>
+        <button id="connect-button" type="submit" class="primary">Connect</button>
+        <p id="connect-status" class="status" role="status" aria-live="polite"></p>
+      </form>
+
+      <section id="saved-section" class="saved" hidden>
+        <h2>Your PCs</h2>
+        <ul id="saved-list"></ul>
+      </section>
+
+      <p class="fineprint">This phone remembers PC codes and their fingerprints, never your password. Everything between this phone and your PC is end-to-end encrypted.</p>
+    </div>
+  </main>
+
+  <!-- ===== Remote screen ===== -->
+  <main id="viewer-view" class="view" hidden>
+    <div id="stage" class="stage">
+      <canvas id="screen"></canvas>
+      <div id="stage-message" class="stage-message">Waiting for the screen…</div>
+    </div>
+
+    <div id="badge" class="badge" hidden></div>
+
+    <div id="keys-panel" class="panel keys-panel" hidden>
+      <div class="key-row">
+        <button data-key="Escape">Esc</button>
+        <button data-key="Tab">Tab</button>
+        <button data-mod="ctrl">Ctrl</button>
+        <button data-mod="alt">Alt</button>
+        <button data-mod="shift">Shift</button>
+        <button data-mod="win">Win</button>
+      </div>
+      <div class="key-row">
+        <button data-key="ArrowLeft" aria-label="Left arrow">←</button>
+        <button data-key="ArrowUp" aria-label="Up arrow">↑</button>
+        <button data-key="ArrowDown" aria-label="Down arrow">↓</button>
+        <button data-key="ArrowRight" aria-label="Right arrow">→</button>
+        <button data-key="Home">Home</button>
+        <button data-key="End">End</button>
+      </div>
+      <div class="key-row">
+        <button data-key="Backspace">Bksp</button>
+        <button data-key="Delete">Del</button>
+        <button data-key="Enter">Enter</button>
+        <button data-key="PageUp">PgUp</button>
+        <button data-key="PageDown">PgDn</button>
+        <button data-key="PrintScreen">PrtSc</button>
+      </div>
+      <div class="key-row scroll-row">
+        <button data-key="F1">F1</button><button data-key="F2">F2</button><button data-key="F3">F3</button>
+        <button data-key="F4">F4</button><button data-key="F5">F5</button><button data-key="F6">F6</button>
+        <button data-key="F7">F7</button><button data-key="F8">F8</button><button data-key="F9">F9</button>
+        <button data-key="F10">F10</button><button data-key="F11">F11</button><button data-key="F12">F12</button>
+      </div>
+      <div class="key-row scroll-row shortcuts">
+        <button data-combo="alt+Tab">Alt+Tab</button>
+        <button data-combo="win+d">Show desktop</button>
+        <button data-combo="ctrl+c">Copy</button>
+        <button data-combo="ctrl+v">Paste</button>
+        <button data-combo="ctrl+z">Undo</button>
+        <button data-combo="ctrl+shift+Escape">Task Manager</button>
+        <button data-combo="win+l">Lock PC</button>
+      </div>
+    </div>
+
+    <div id="files-panel" class="panel files-panel" hidden>
+      <div class="files-head">
+        <button id="files-up" class="ghost small" aria-label="Up one folder">↑ Up</button>
+        <div id="files-path" class="files-path">This PC</div>
+        <button id="files-close" class="ghost small" aria-label="Close files">Close</button>
+      </div>
+      <ul id="files-list" class="files-list"></ul>
+      <ul id="downloads" class="downloads"></ul>
+    </div>
+
+    <div id="settings-panel" class="panel settings-panel" hidden>
+      <label for="quality-select">Picture</label>
+      <select id="quality-select">
+        <option value="fast">Fast (lower quality)</option>
+        <option value="balanced" selected>Balanced</option>
+        <option value="sharp">Sharp (needs good signal)</option>
+      </select>
+      <div id="screen-select-wrap" hidden>
+        <label for="screen-select">Monitor</label>
+        <select id="screen-select"></select>
+      </div>
+      <button id="fit-button" class="ghost">Fit screen to phone</button>
+      <button id="fullscreen-button" class="ghost">Full screen</button>
+      <p class="muted small-text" id="pc-info"></p>
+      <details class="help">
+        <summary>Touch controls</summary>
+        <ul>
+          <li><b>Tap</b>: click</li>
+          <li><b>Double tap</b>: double-click</li>
+          <li><b>Press and hold</b>, then let go: right-click</li>
+          <li><b>Press and hold</b>, then move: drag</li>
+          <li><b>Drag one finger</b>: move around when zoomed in</li>
+          <li><b>Pinch</b>: zoom</li>
+          <li><b>Drag two fingers</b>: scroll</li>
+        </ul>
+      </details>
+    </div>
+
+    <nav class="toolbar" aria-label="Remote controls">
+      <button id="btn-keyboard" aria-label="Keyboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h1M10 10h1M14 10h1M18 10h1M7 14h10"/></svg><span>Type</span></button>
+      <button id="btn-keys" aria-label="Special keys"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg><span>Keys</span></button>
+      <button id="btn-files" aria-label="Files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Files</span></button>
+      <button id="btn-cad" aria-label="Send Ctrl Alt Delete"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>Ctrl·Alt·Del</span></button>
+      <button id="btn-settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg><span>More</span></button>
+      <button id="btn-disconnect" class="danger" aria-label="Disconnect"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg><span>End</span></button>
+    </nav>
+
+    <textarea id="kbd-input" class="kbd-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type on the PC"></textarea>
+  </main>
+
+  <!-- ===== Dialogs ===== -->
+  <div id="dialog" class="dialog-backdrop" hidden>
+    <div class="dialog card" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <h2 id="dialog-title"></h2>
+      <div id="dialog-body"></div>
+      <div class="dialog-actions">
+        <button id="dialog-cancel" class="ghost">Cancel</button>
+        <button id="dialog-ok" class="primary">OK</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

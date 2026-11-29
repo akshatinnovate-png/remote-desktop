@@ -1,0 +1,111 @@
+# Remote Desktop
+
+Control your Windows PC from your phone, from anywhere.
+
+1. Install the app on your PC. It shows a **permanent 9-digit code** and asks you to set a **password**.
+2. On your phone, open the website, type the code and password.
+3. You see your PC's screen and can tap, type, scroll and download files.
+
+It keeps working when the PC is locked or at the sign-in screen, so you can unlock it from your phone.
+The PC must be switched on and connected to the internet.
+
+## Status
+
+| Part | State |
+|---|---|
+| Connection server | Working, tested |
+| Phone web app | Working, tested against the mock PC |
+| Mock PC (for testing without Windows) | Working |
+| Windows app | Not started yet (next step) |
+
+## How it works
+
+```
+ Phone (web page)  ──wss──►  Server  ◄──wss──  Windows PC (background service)
+        └──────────── end-to-end encrypted ─────────────┘
+```
+
+- The **server** only connects the phone to the right PC and passes encrypted bytes along.
+  It never sees your password or your screen.
+- The **code** says which PC to reach. The **password** proves it is you. The code alone
+  is useless, so it is fine to write it down.
+- After 5 wrong passwords the PC refuses all attempts for 30 seconds, doubling each time (up to 1 hour).
+- The first time a phone connects, it shows the PC's **fingerprint** (e.g. `0F17 B129 D027 4872`).
+  Check it matches the PC app. After that the phone remembers it and refuses to connect if
+  a different PC ever answers for that code.
+
+Full details: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+## Phone controls
+
+| Gesture | Action |
+|---|---|
+| Tap | Click |
+| Double tap | Double-click |
+| Press and hold, let go | Right-click |
+| Press and hold, then move | Drag |
+| One finger drag | Move around when zoomed in |
+| Pinch | Zoom |
+| Two finger drag | Scroll |
+
+The toolbar has a keyboard, special keys (Ctrl, Alt, Win, arrows, F-keys, shortcuts),
+a file browser, Ctrl+Alt+Del, picture quality and monitor choice.
+On Android and iPhone you can "Add to Home Screen" to use it like an app.
+
+## Try it locally (no Windows needed)
+
+Needs Node.js 20 or newer.
+
+```bash
+npm install
+```
+
+```bash
+npm start
+```
+
+In a second terminal, start a pretend PC that shares the current folder:
+
+```bash
+npm run mock-agent -- --server ws://localhost:8080 --password "choose a password"
+```
+
+It prints a code. Open http://localhost:8080, enter the code and password.
+To use your phone, open `http://<your computer's IP>:8080` while on the same Wi-Fi.
+
+## Tests
+
+```bash
+npm test
+```
+
+```bash
+npm run test:ui
+```
+
+`test:ui` drives the phone page in a headless Chromium and needs Playwright installed.
+
+## Putting the server online
+
+The server must be reachable from the internet over **HTTPS**, because phones
+need a secure page for the encryption to work. Any Node.js host with WebSocket
+support works. Settings (environment variables):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8080` | Port to listen on |
+| `DATA_DIR` | `./data` | Where the code registry is saved. Use persistent storage |
+| `TRUST_PROXY` | off | Set to `1` behind a proxy/load balancer so rate limits see real IPs |
+
+A `Dockerfile` is included.
+
+## Project layout
+
+```
+server/        connection server (Node.js)
+public/        phone web app (HTML/CSS/JS, no build step)
+public/js/protocol.js   encryption + message format, shared by everything
+tools/         reference PC agent logic + mock PC for testing
+docs/          protocol spec
+test/          automated tests
+```

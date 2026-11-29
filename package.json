@@ -1,0 +1,21 @@
+{
+  "name": "remote-desktop",
+  "version": "0.1.0",
+  "description": "Control your Windows PC from your phone with a permanent code and a password.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "mock-agent": "node tools/mock-agent.js",
+    "test": "node --test test/*.test.js",
+    "test:ui": "node test/ui-check.mjs"
+  },
+  "dependencies": {
+    "jpeg-js": "^0.4.4",
+    "ws": "^8.23.1"
+  }
+}
