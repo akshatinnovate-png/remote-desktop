@@ -20,6 +20,7 @@ sealed class WindowsHost : IAgentHost, IDisposable
     byte[]? _pixels;
     int _lastW;
     int _lastH;
+    bool _needsSharpFrame; // a lower-quality "in motion" picture was sent; send a sharp one once things settle
     double _wheelX;
     double _wheelY;
 
@@ -175,6 +176,7 @@ sealed class WindowsHost : IAgentHost, IDisposable
 
         var full = new TileDiff.Rect(0, 0, sw, sh);
         List<TileDiff.Rect> rects;
+        var inMotion = false;
         if (force || _lastPixels is null || _lastPixels.Length != _pixels.Length || _lastW != sw || _lastH != sh)
         {
             rects = [full];
@@ -182,17 +184,26 @@ sealed class WindowsHost : IAgentHost, IDisposable
         else
         {
             rects = TileDiff.Find(_lastPixels, _pixels, sw, sh, stride);
-            // Many scattered changes (scrolling, video): one whole image is smaller and faster.
             long area = rects.Sum(rc => (long)rc.W * rc.H);
+            // Big changes (scrolling, dragging windows, video) are sent at lower quality so they
+            // arrive faster; a sharp picture follows as soon as the screen stops changing.
+            inMotion = area > (long)sw * sh / 4;
+            // Many scattered changes: one whole image is smaller and faster.
             if (rects.Count > 24 || area > (long)sw * sh * 6 / 10) rects = [full];
         }
         (_lastPixels, _pixels) = (_pixels, _lastPixels);
         _lastW = sw;
         _lastH = sh;
-        if (rects.Count == 0) return null;
+        if (rects.Count == 0)
+        {
+            if (!_needsSharpFrame) return null;
+            rects = [full]; // settle: replace the blurry in-motion picture with a sharp one
+        }
+        _needsSharpFrame = inMotion;
+        var q = inMotion ? Math.Max(0.25, quality * 0.6) : quality;
 
         using var ep = new EncoderParameters(1);
-        ep.Param[0] = new EncoderParameter(Encoder.Quality, (long)Math.Round(quality * 100));
+        ep.Param[0] = new EncoderParameter(Encoder.Quality, (long)Math.Round(q * 100));
         var parts = new List<FrameRect>(rects.Count);
         foreach (var rc in rects)
         {

@@ -6,14 +6,19 @@
 //   press and hold, move     -> drag with the left button held
 //   one finger drag          -> pan the view (when zoomed in)
 //   pinch                    -> zoom
-//   two finger drag          -> scroll wheel
+//   two finger drag          -> scroll wheel, with momentum after a flick
 
 const HOLD_MS = 450;
 const MOVE_SLOP = 10; // CSS px before a touch counts as movement
 const DOUBLE_TAP_MS = 350;
 const DOUBLE_TAP_SLOP = 30;
-const PINCH_THRESHOLD = 0.08;
-const SCROLL_THRESHOLD = 12;
+const PINCH_MIN_PX = 28; // finger spread change (px) that means "zoom"
+const PINCH_MIN_RATIO = 0.12; // ...or this fraction of the starting spread, whichever is larger
+const SCROLL_THRESHOLD = 10;
+const SCROLL_GAIN = 1; // PC scroll distance per px of finger movement (the PC maps ~40 px to one wheel notch)
+const FLING_MIN_SPEED = 0.35; // px/ms at release needed to keep scrolling
+const FLING_FRICTION = 0.94; // speed kept per 16 ms
+const FLING_STOP_SPEED = 0.03;
 
 export class Viewer {
   constructor({ stage, canvas, onMouse, onWheel, onFirstFrame }) {
@@ -30,6 +35,9 @@ export class Viewer {
     this.lastTap = null;
     this.hasFrame = false;
     this.pendingMove = null;
+    this.pendingWheel = null;
+    this.fling = null;
+    this.scrollSamples = [];
 
     stage.addEventListener('pointerdown', (e) => this.down(e));
     stage.addEventListener('pointermove', (e) => this.move(e));
@@ -151,7 +159,12 @@ export class Viewer {
   down(e) {
     if (!this.hasFrame) return;
     e.preventDefault();
-    this.stage.setPointerCapture?.(e.pointerId);
+    this.stopFling(); // touching the screen stops a flick, like on a phone
+    try {
+      this.stage.setPointerCapture?.(e.pointerId);
+    } catch {
+      /* pointer already gone */
+    }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     // A real mouse (desktop browser) maps straight to mouse buttons.
@@ -229,10 +242,15 @@ export class Viewer {
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const t = this.two;
       if (this.mode === 'two-pending') {
-        if (Math.abs(d / t.d0 - 1) > PINCH_THRESHOLD) this.mode = 'pinch';
-        else if (Math.hypot(mid.x - t.mid0.x, mid.y - t.mid0.y) > SCROLL_THRESHOLD) {
+        // Fingers moving together = scroll; fingers spreading or pinching = zoom.
+        const spread = Math.abs(d - t.d0);
+        const travel = Math.hypot(mid.x - t.mid0.x, mid.y - t.mid0.y);
+        if (travel > SCROLL_THRESHOLD && travel > spread * 1.2) {
           this.mode = 'scroll';
           t.lastMid = mid;
+          this.scrollSamples = [];
+        } else if (spread > Math.max(PINCH_MIN_PX, t.d0 * PINCH_MIN_RATIO)) {
+          this.mode = 'pinch';
         }
       }
       if (this.mode === 'pinch') {
@@ -249,7 +267,10 @@ export class Viewer {
         const dx = -(mid.x - t.lastMid.x);
         const dy = -(mid.y - t.lastMid.y);
         t.lastMid = mid;
-        if (dx || dy) this.onWheel(dx * 2, dy * 2);
+        const now = performance.now();
+        this.scrollSamples.push({ t: now, dx, dy });
+        while (this.scrollSamples.length && now - this.scrollSamples[0].t > 100) this.scrollSamples.shift();
+        if (dx || dy) this.queueWheel(dx * SCROLL_GAIN, dy * SCROLL_GAIN);
       }
     }
   }
@@ -271,6 +292,7 @@ export class Viewer {
       else if (this.mode === 'hold') this.click(this.toRemote(this.start.x, this.start.y), 2);
     }
     if (this.mode === 'drag') this.releaseDrag(e);
+    if (this.mode === 'scroll') this.startFling(cancelled);
 
     if (this.pointers.size === 0) {
       this.mode = null;
@@ -304,6 +326,51 @@ export class Viewer {
     const p = this.toRemote(ptr.x, ptr.y);
     this.onMouse('up', p.x, p.y, 0);
     this.mode = 'ignore';
+  }
+
+  // ----- scrolling -----
+
+  // Sends at most one wheel message per animation frame.
+  queueWheel(dx, dy) {
+    const first = !this.pendingWheel;
+    this.pendingWheel = { dx: (this.pendingWheel?.dx ?? 0) + dx, dy: (this.pendingWheel?.dy ?? 0) + dy };
+    if (first) requestAnimationFrame(() => this.flushWheel());
+  }
+
+  flushWheel() {
+    const w = this.pendingWheel;
+    this.pendingWheel = null;
+    if (w && (Math.abs(w.dx) >= 0.5 || Math.abs(w.dy) >= 0.5)) this.onWheel(w.dx, w.dy);
+  }
+
+  // Keep scrolling after a flick, slowing down smoothly.
+  startFling(cancelled) {
+    const samples = this.scrollSamples;
+    this.scrollSamples = [];
+    if (cancelled || samples.length < 2) return;
+    const span = Math.max(16, samples.at(-1).t - samples[0].t);
+    let vx = samples.reduce((a, s) => a + s.dx, 0) / span;
+    let vy = samples.reduce((a, s) => a + s.dy, 0) / span;
+    if (Math.hypot(vx, vy) < FLING_MIN_SPEED) return;
+    let last = performance.now();
+    const step = (now) => {
+      if (this.fling !== handle) return;
+      const dt = Math.min(64, now - last);
+      last = now;
+      this.queueWheel(vx * dt * SCROLL_GAIN, vy * dt * SCROLL_GAIN);
+      const k = Math.pow(FLING_FRICTION, dt / 16);
+      vx *= k;
+      vy *= k;
+      if (Math.hypot(vx, vy) < FLING_STOP_SPEED) this.fling = null;
+      else requestAnimationFrame(step);
+    };
+    const handle = {};
+    this.fling = handle;
+    requestAnimationFrame(step);
+  }
+
+  stopFling() {
+    this.fling = null;
   }
 
   // Sends at most one move per animation frame.

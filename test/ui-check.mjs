@@ -72,6 +72,33 @@ try {
   assert.equal(down.b, 0);
   assert.ok(Math.abs(down.x - 0.5) < 0.02 && Math.abs(down.y - 0.5) < 0.02, `click at ${down.x},${down.y}`);
 
+  // Two-finger flick upwards -> scroll down on the PC (natural scrolling), with momentum, and no zoom.
+  host.events.length = 0;
+  const transformBefore = await page.$eval('#screen', (c) => c.style.transform);
+  await page.evaluate(async ({ x, y }) => {
+    const stage = document.getElementById('stage');
+    const fire = (type, id, cx, cy) =>
+      stage.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: cx, clientY: cy, bubbles: true, cancelable: true, isPrimary: id === 1 }));
+    const frame = () => new Promise((r) => requestAnimationFrame(r));
+    fire('pointerdown', 1, x - 40, y);
+    fire('pointerdown', 2, x + 40, y);
+    for (let i = 1; i <= 8; i++) {
+      await frame();
+      fire('pointermove', 1, x - 40, y - i * 20);
+      fire('pointermove', 2, x + 40, y - i * 20);
+    }
+    fire('pointerup', 1, x - 40, y - 160);
+    fire('pointerup', 2, x + 40, y - 160);
+  }, { x: box.x + box.width / 2, y: box.y + box.height * 0.7 });
+  await page.waitForTimeout(1200); // let the flick momentum run out
+  const wheel = host.events.filter((e) => e.type === 'wheel');
+  const totalDy = wheel.reduce((a, e) => a + e.dy, 0);
+  assert.ok(wheel.length > 0, 'scroll reached the PC');
+  assert.ok(totalDy > 160, `momentum carried the scroll further than the fingers moved (got ${totalDy})`);
+  assert.ok(wheel.every((e) => e.dy >= 0), 'always scrolls the same way');
+  assert.equal(await page.$eval('#screen', (c) => c.style.transform), transformBefore, 'scrolling must not zoom');
+  assert.ok(!host.events.some((e) => e.type === 'mouse'), 'scrolling must not click');
+
   // Type through the phone keyboard bridge.
   await page.click('#btn-keyboard');
   await page.keyboard.type('hi there');
