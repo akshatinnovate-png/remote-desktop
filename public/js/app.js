@@ -45,8 +45,12 @@ function forgetPc(code) {
 
 // ---------- dialog ----------
 
-function dialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = false }) {
+const DIALOG_ICONS = { shield: '#i-shield', warn: '#i-warn', plug: '#i-plug', file: '#i-file', monitor: '#i-monitor' };
+
+function dialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = false, icon = 'shield' }) {
   return new Promise((resolve) => {
+    $('dialog-icon-use').setAttribute('href', DIALOG_ICONS[icon] ?? DIALOG_ICONS.shield);
+    document.querySelector('#dialog .dialog').classList.toggle('warn', icon === 'warn');
     $('dialog-title').textContent = title;
     const b = $('dialog-body');
     b.innerHTML = '';
@@ -85,6 +89,18 @@ function setStatus(text, kind = '') {
   statusEl.className = `status ${kind}`;
 }
 
+const STEP_ORDER = ['connecting', 'waiting', 'verifying', 'authenticating'];
+function setStep(stage) {
+  const steps = $('connect-steps');
+  const idx = STEP_ORDER.indexOf(stage);
+  steps.hidden = idx < 0;
+  $('connect-form').classList.toggle('busy', idx >= 0);
+  steps.querySelectorAll('li').forEach((li, i) => {
+    li.classList.toggle('done', i < idx);
+    li.classList.toggle('active', i === idx);
+  });
+}
+
 codeInput.addEventListener('input', () => {
   const digits = codeInput.value.replace(/\D/g, '').slice(0, 9);
   codeInput.value = digits.replace(/(\d{3})(?=\d)/g, '$1 ');
@@ -93,7 +109,8 @@ codeInput.addEventListener('input', () => {
 $('toggle-password').addEventListener('click', () => {
   const show = passwordInput.type === 'password';
   passwordInput.type = show ? 'text' : 'password';
-  $('toggle-password').textContent = show ? 'Hide' : 'Show';
+  $('toggle-password').classList.toggle('on', show);
+  $('toggle-password').setAttribute('aria-label', show ? 'Hide password' : 'Show password');
 });
 
 function renderSaved() {
@@ -103,6 +120,10 @@ function renderSaved() {
   ul.innerHTML = '';
   for (const pc of list) {
     const li = document.createElement('li');
+    li.className = 'glass';
+    const avatar = document.createElement('span');
+    avatar.className = 'pc-avatar';
+    avatar.innerHTML = '<svg class="ic"><use href="#i-monitor"/></svg>';
     const pick = document.createElement('button');
     pick.type = 'button';
     pick.className = 'pc-pick';
@@ -119,7 +140,7 @@ function renderSaved() {
     });
     const remove = document.createElement('button');
     remove.type = 'button';
-    remove.className = 'ghost small';
+    remove.className = 'chip-btn';
     remove.textContent = 'Forget';
     remove.setAttribute('aria-label', `Forget ${pc.name || 'PC'}`);
     remove.addEventListener('click', async () => {
@@ -128,13 +149,14 @@ function renderSaved() {
         body: para(`${pc.name || 'This PC'} (${formatCode(pc.code)}) will be removed from this phone. You can add it again with its code.`),
         ok: 'Forget',
         danger: true,
+        icon: 'warn',
       });
       if (yes) {
         forgetPc(pc.code);
         renderSaved();
       }
     });
-    li.append(pick, remove);
+    li.append(avatar, pick, remove);
     ul.append(li);
   }
 }
@@ -180,7 +202,7 @@ const files = new FileBrowser({
   upButton: $('files-up'),
   downloadsEl: $('downloads'),
   send: (m) => session?.send(m),
-  confirm: (text) => dialog({ title: 'Large file', body: para(text), ok: 'Download' }),
+  confirm: (text) => dialog({ title: 'Large file', body: para(text), ok: 'Download', icon: 'file' }),
 });
 
 let offlineRetries = 0;
@@ -208,11 +230,21 @@ function startSession(code, pw, { retry = false } = {}) {
     verifying: 'Checking the PC…',
     authenticating: 'Checking your password…',
   };
-  s.addEventListener('status', (e) => setStatus(stageText[e.detail.stage] ?? '', ''));
+  s.addEventListener('status', (e) => {
+    setStatus(stageText[e.detail.stage] ?? '', '');
+    if ($('viewer-view').hidden) setStep(e.detail.stage);
+  });
 
   s.addEventListener('identity', async (e) => {
     const { fingerprint, name } = e.detail;
-    const fp = para(fingerprint, 'fp');
+    const fp = document.createElement('div');
+    fp.className = 'fp';
+    fp.setAttribute('aria-label', `Fingerprint ${fingerprint}`);
+    for (const group of fingerprint.split(' ')) {
+      const chip = document.createElement('span');
+      chip.textContent = group;
+      fp.append(chip);
+    }
     const ok = await dialog({
       title: `New PC: ${name}`,
       body: [
@@ -221,6 +253,7 @@ function startSession(code, pw, { retry = false } = {}) {
         para('If it does not match, cancel.', 'muted'),
       ],
       ok: 'It matches',
+      icon: 'shield',
     });
     if (ok && s === session) s.trust();
     else s.close();
@@ -234,12 +267,16 @@ function startSession(code, pw, { retry = false } = {}) {
     passwordInput.value = '';
     connectButton.disabled = false;
     setStatus('');
+    setStep(null);
     showViewer(name, fingerprint);
     updateBadge(e.detail.status);
     sendView();
   });
 
   s.addEventListener('frame', async (e) => {
+    stats.frames++;
+    stats.bytes += e.detail.jpeg.length;
+    stats.last = performance.now();
     try {
       await viewer.drawFrame(e.detail);
     } finally {
@@ -257,12 +294,13 @@ function startSession(code, pw, { retry = false } = {}) {
   s.addEventListener('close', async (e) => {
     if (s !== session) return;
     connectButton.disabled = false;
+    setStep(null);
     files.abortAll();
     const { reason, message } = e.detail;
     if (reason === 'closed') return;
     if (!$('viewer-view').hidden) {
       // Lost an open connection: offer to reconnect.
-      const again = await dialog({ title: 'Disconnected', body: para(message), ok: 'Reconnect', cancel: 'Close' });
+      const again = await dialog({ title: 'Disconnected', body: para(message), ok: 'Reconnect', cancel: 'Close', icon: 'plug' });
       if (again && password && s === session) {
         startSession(code, password);
       } else if (s === session) {
@@ -280,6 +318,7 @@ function startSession(code, pw, { retry = false } = {}) {
         ok: 'Forget old PC',
         cancel: 'Keep blocked',
         danger: true,
+        icon: 'warn',
       });
       if (forget) {
         forgetPc(code);
@@ -314,6 +353,7 @@ function endSession() {
   releaseWakeLock();
   $('viewer-view').hidden = true;
   $('connect-view').hidden = false;
+  document.body.classList.remove('viewing');
   document.title = 'Remote Desktop';
   if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
   renderSaved();
@@ -322,6 +362,8 @@ function endSession() {
 function showViewer(name, fingerprint) {
   $('connect-view').hidden = true;
   $('viewer-view').hidden = false;
+  document.body.classList.add('viewing');
+  $('hud-name').textContent = name;
   if (!viewer.hasFrame) $('stage-message').hidden = false;
   $('stage-message').textContent = 'Waiting for the screen…';
   document.title = `${name} · Remote Desktop`;
@@ -391,7 +433,7 @@ $('kbd-input').addEventListener('blur', () => $('btn-keyboard').classList.remove
 $('btn-cad').addEventListener('click', () => session?.send({ t: 'sas' }));
 
 $('btn-disconnect').addEventListener('click', async () => {
-  const yes = await dialog({ title: 'End session?', body: para('Disconnect from your PC.'), ok: 'Disconnect', danger: true });
+  const yes = await dialog({ title: 'End session?', body: para('Disconnect from your PC.'), ok: 'Disconnect', danger: true, icon: 'plug' });
   if (yes) endSession();
 });
 
@@ -427,6 +469,57 @@ function releaseWakeLock() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && session && !$('viewer-view').hidden) requestWakeLock();
 });
+
+// ---------- live stats (frames per second, data rate) ----------
+
+const stats = { frames: 0, bytes: 0, last: 0 };
+setInterval(() => {
+  if ($('viewer-view').hidden) return;
+  $('hud-fps').textContent = `${stats.frames} fps`;
+  const kb = stats.bytes / 1024;
+  $('hud-rate').textContent = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB/s` : `${Math.round(kb)} KB/s`;
+  // "stale" = nothing new for a while; normal when the PC screen is not changing.
+  $('hud').classList.toggle('stale', performance.now() - stats.last > 5000);
+  stats.frames = 0;
+  stats.bytes = 0;
+}, 1000);
+
+// ---------- touch effects ----------
+
+const fx = $('touch-fx');
+$('stage').addEventListener('pointerdown', (e) => {
+  if (!viewer.hasFrame || e.pointerType === 'mouse') return;
+  spawnRipple(e.clientX, e.clientY, '');
+  const id = e.pointerId;
+  const start = { x: e.clientX, y: e.clientY };
+  let moved = false;
+  const onMove = (m) => {
+    if (m.pointerId === id && Math.hypot(m.clientX - start.x, m.clientY - start.y) > 10) moved = true;
+  };
+  const timer = setTimeout(() => {
+    if (!moved) spawnRipple(start.x, start.y, 'hold');
+  }, 450);
+  const done = (u) => {
+    if (u.pointerId !== id) return;
+    clearTimeout(timer);
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', done);
+    window.removeEventListener('pointercancel', done);
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', done);
+  window.addEventListener('pointercancel', done);
+});
+
+function spawnRipple(clientX, clientY, kind) {
+  const r = fx.getBoundingClientRect();
+  const el = document.createElement('span');
+  el.className = `ripple ${kind}`;
+  el.style.left = `${clientX - r.left}px`;
+  el.style.top = `${clientY - r.top}px`;
+  el.addEventListener('animationend', () => el.remove());
+  fx.append(el);
+}
 
 // ---------- start ----------
 

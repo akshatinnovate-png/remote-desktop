@@ -140,8 +140,9 @@ export class FileBrowser {
       const btn = document.createElement('button');
       btn.dataset.index = String(i);
       const icon = document.createElement('span');
-      icon.className = 'icon';
-      icon.textContent = e.d ? '📁' : '📄';
+      const kind = e.path ? 'drive' : e.d ? 'folder' : 'file';
+      icon.className = `icon ${kind}`;
+      icon.innerHTML = `<svg class="ic"><use href="#i-${kind}"/></svg>`;
       const name = document.createElement('span');
       name.className = 'name';
       name.textContent = e.n;
@@ -205,7 +206,7 @@ export class FileBrowser {
   renderDownload(d) {
     if (!d.el) {
       d.el = document.createElement('li');
-      d.el.innerHTML = '<div class="row"><span class="dl-name"></span><span class="dl-meta muted"></span><button class="ghost small dl-cancel">Cancel</button></div><progress max="1" value="0"></progress>';
+      d.el.innerHTML = '<div class="row"><span class="dl-name"></span><span class="dl-meta muted"></span><button class="chip-btn dl-cancel">Cancel</button></div><progress max="1" value="0"></progress>';
       d.el.querySelector('.dl-cancel').dataset.cancel = String(d.rid);
       this.downloadsEl.prepend(d.el);
     }

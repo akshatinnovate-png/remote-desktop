@@ -9,18 +9,17 @@ namespace RemoteDesktop.Agent;
 // and server, installs the background service.
 sealed class SetupForm : Form
 {
+    const int ContentWidth = 470;
+
     readonly AgentConfig _config;
-    readonly Label _code = new();
-    readonly Label _fingerprint = new();
-    readonly Label _status = new();
+    readonly CodeCard _codeCard = new();
+    readonly StatusPill _status = new();
     readonly TextBox _server = new();
     readonly Label _passwordState = new();
-    readonly Button _password = new();
-    readonly Button _install = new();
-    readonly Button _uninstall = new();
+    readonly PillButton _password = new("Set password…");
+    readonly PillButton _install = new("Install and start", primary: true);
+    readonly PillButton _uninstall = new("Uninstall") { Danger = true };
     readonly System.Windows.Forms.Timer _timer = new() { Interval = 2000 };
-
-    static readonly Font Base = new("Segoe UI", 10f);
 
     public SetupForm()
     {
@@ -28,107 +27,122 @@ sealed class SetupForm : Form
         _config = AgentConfig.LoadOrCreate(AppPaths.ConfigFile);
 
         Text = "Remote Desktop";
-        Font = Base;
+        Font = Theme.Font(10f);
+        BackColor = Theme.Bg;
+        ForeColor = Theme.Text;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Dpi;
+        // Sizes are scaled explicitly with LogicalToDeviceUnits (the app is per-monitor DPI aware).
+        AutoScaleMode = AutoScaleMode.None;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Padding = new Padding(20);
+        Icon? appIcon = null;
         try
         {
-            Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
+            appIcon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
+            Icon = appIcon;
         }
         catch (Exception)
         {
         }
 
-        var layout = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Fill };
+        var header = new HeaderPanel(appIcon is null ? null : new Icon(appIcon, 64, 64).ToBitmap());
+        Controls.Add(header);
+        var layout = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Location = new Point(0, header.Height),
+            Padding = new Padding(Px(24), Px(6), Px(24), Px(22)),
+            BackColor = Theme.Bg,
+        };
         Controls.Add(layout);
 
-        layout.Controls.Add(Heading("Your PC code"));
-        _code.Font = new Font("Segoe UI", 28f, FontStyle.Bold);
-        _code.AutoSize = true;
-        _code.Text = Protocol.FormatCode(_config.Code);
-        var copy = new Button { Text = "Copy", AutoSize = true, Anchor = AnchorStyles.Left };
-        copy.Click += (_, _) => Clipboard.SetText(_config.Code);
-        layout.Controls.Add(Row(_code, copy));
-        layout.Controls.Add(Note("Write this code down. On your phone you'll also need the password below."));
+        _codeCard.Size = new Size(Px(ContentWidth), Px(150));
+        _codeCard.SetValues(Protocol.FormatCode(_config.Code), _config.Fingerprint());
+        layout.Controls.Add(_codeCard);
 
-        _fingerprint.AutoSize = true;
-        _fingerprint.Font = new Font("Consolas", 11f);
-        _fingerprint.Text = $"Fingerprint: {_config.Fingerprint()}";
-        layout.Controls.Add(_fingerprint);
-        layout.Controls.Add(Note("The first time a phone connects, it shows this fingerprint. Check they match."));
+        var copy = new PillButton("Copy code");
+        copy.Click += (_, _) =>
+        {
+            Clipboard.SetText(_config.Code);
+            copy.Text = "Copied ✓";
+        };
+        layout.Controls.Add(Row(_status, copy));
+        layout.Controls.Add(Note("Write the code down. Your phone also needs the password. The first time it connects, it shows the fingerprint above: check they match."));
 
-        _status.AutoSize = true;
-        _status.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
-        _status.Margin = new Padding(3, 14, 3, 6);
-        layout.Controls.Add(_status);
-
-        layout.Controls.Add(Heading("Server address"));
-        _server.Width = 360;
+        layout.Controls.Add(Heading("SERVER ADDRESS"));
+        Theme.StyleTextBox(_server);
+        _server.Width = Px(340);
         _server.Text = _config.ServerUrl;
-        _server.PlaceholderText = "https://your-server.example.com";
-        var saveServer = new Button { Text = "Save", AutoSize = true };
+        _server.PlaceholderText = "https://your-server.onrender.com";
+        var saveServer = new PillButton("Save");
         saveServer.Click += (_, _) => SaveServer();
         layout.Controls.Add(Row(_server, saveServer));
 
-        layout.Controls.Add(Heading("Password"));
+        layout.Controls.Add(Heading("PASSWORD"));
         _passwordState.AutoSize = true;
-        _password.AutoSize = true;
+        _passwordState.Font = Theme.Font(10f, FontStyle.Bold);
         _password.Click += (_, _) => ChangePassword();
         layout.Controls.Add(Row(_password, _passwordState));
 
-        layout.Controls.Add(Heading("Background service"));
-        layout.Controls.Add(Note("Installs a service that starts with Windows, so this PC can be reached even when it is locked or nobody is signed in."));
-        _install.AutoSize = true;
+        layout.Controls.Add(Heading("BACKGROUND SERVICE"));
+        layout.Controls.Add(Note("Starts with Windows, so this PC can be reached even when it is locked or nobody is signed in."));
         _install.Click += (_, _) => Busy(DoInstall);
-        _uninstall.Text = "Uninstall";
-        _uninstall.AutoSize = true;
         _uninstall.Click += (_, _) => Busy(DoUninstall);
         layout.Controls.Add(Row(_install, _uninstall));
 
-        var awake = new Button { Text = "Keep this PC awake when plugged in", AutoSize = true, Margin = new Padding(3, 14, 3, 3) };
+        layout.Controls.Add(Heading("EXTRAS"));
+        var awake = new PillButton("Keep awake when plugged in");
         awake.Click += (_, _) => Busy(() =>
         {
             Installer.KeepAwakeOnPower();
             MessageBox.Show(this, "Done. While plugged in, this PC will no longer sleep or hibernate, even with the lid closed. You can change this back in Windows power settings.", Text);
         });
-        layout.Controls.Add(awake);
-
-        var logs = new LinkLabel { Text = "Open log files", AutoSize = true, Margin = new Padding(3, 10, 3, 3) };
-        logs.LinkClicked += (_, _) => Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.LogDir) { UseShellExecute = true });
-        layout.Controls.Add(logs);
+        var logs = new PillButton("Open logs");
+        logs.Click += (_, _) => Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.LogDir) { UseShellExecute = true });
+        layout.Controls.Add(Row(awake, logs));
 
         _timer.Tick += (_, _) => RefreshState();
         _timer.Start();
         RefreshState();
     }
 
-    static Label Heading(string text) => new()
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.DarkTitleBar(Handle);
+    }
+
+    int Px(int logical) => LogicalToDeviceUnits(logical);
+
+    Label Heading(string text) => new()
     {
         Text = text,
         AutoSize = true,
-        Font = new Font("Segoe UI", 10f, FontStyle.Bold),
-        Margin = new Padding(3, 12, 3, 3),
+        Font = Theme.Font(8.5f, FontStyle.Bold),
+        ForeColor = Theme.Cyan,
+        Margin = new Padding(0, Px(16), 0, Px(6)),
     };
 
-    static Label Note(string text) => new()
+    Label Note(string text) => new()
     {
         Text = text,
         AutoSize = true,
-        MaximumSize = new Size(440, 0),
-        ForeColor = SystemColors.GrayText,
+        MaximumSize = new Size(Px(ContentWidth), 0),
+        ForeColor = Theme.Muted,
+        Margin = new Padding(0, Px(4), 0, Px(4)),
     };
 
-    static FlowLayoutPanel Row(params Control[] controls)
+    FlowLayoutPanel Row(params Control[] controls)
     {
-        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, Px(4)), BackColor = Theme.Bg };
         foreach (var c in controls)
         {
             c.Anchor = AnchorStyles.Left;
+            c.Margin = new Padding(0, 0, Px(10), 0);
             row.Controls.Add(c);
         }
         return row;
@@ -136,9 +150,11 @@ sealed class SetupForm : Form
 
     void RefreshState()
     {
-        _passwordState.Text = _config.HasPassword ? "Password is set" : "No password yet";
-        _passwordState.ForeColor = _config.HasPassword ? Color.SeaGreen : Color.Firebrick;
+        _passwordState.Text = _config.HasPassword ? "✓ Password is set" : "No password yet";
+        _passwordState.ForeColor = _config.HasPassword ? Theme.Ok : Theme.Danger;
         _password.Text = _config.HasPassword ? "Change password…" : "Set password…";
+        _password.Primary = !_config.HasPassword;
+        _password.Invalidate();
 
         var svc = Installer.ServiceStatus();
         _install.Text = svc is null ? "Install and start" : "Reinstall / restart";
@@ -146,29 +162,25 @@ sealed class SetupForm : Form
 
         if (svc is null)
         {
-            SetStatus("● Not installed yet", Color.Gray);
+            _status.Set("Not installed yet", Theme.Muted);
         }
         else if (svc != ServiceControllerStatus.Running)
         {
-            SetStatus($"● Service {svc.ToString()!.ToLowerInvariant()}", Color.DarkOrange);
+            _status.Set($"Service {svc.ToString()!.ToLowerInvariant()}", Theme.Warn);
         }
         else
         {
             var st = StatusInfo.Read();
             if (st is null || DateTime.UtcNow - st.Updated > TimeSpan.FromMinutes(10) && !st.Online)
-                SetStatus("● Starting…", Color.DarkOrange);
+                _status.Set("Starting…", Theme.Warn);
             else if (st.Online)
-                SetStatus(st.Sessions > 0 ? $"● Online · {st.Sessions} phone(s) connected" : "● Online · ready for your phone", Color.SeaGreen);
+                _status.Set(st.Sessions > 0 ? $"Online · {st.Sessions} phone(s) connected" : "Online · ready for your phone", Theme.Ok);
             else
-                SetStatus($"● Offline · {st.Message}", Color.Firebrick);
+                _status.Set(Shorten($"Offline · {st.Message}", 60), Theme.Danger);
         }
     }
 
-    void SetStatus(string text, Color color)
-    {
-        _status.Text = text;
-        _status.ForeColor = color;
-    }
+    static string Shorten(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 
     bool SaveServer()
     {
@@ -249,17 +261,23 @@ sealed class PasswordDialog : Form
     public PasswordDialog()
     {
         Text = "Set password";
-        Font = new Font("Segoe UI", 10f);
+        Font = Theme.Font(10f);
+        BackColor = Theme.Bg;
+        ForeColor = Theme.Text;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MinimizeBox = MaximizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         Padding = new Padding(16);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleMode = AutoScaleMode.None;
+        _a.Width = _b.Width = LogicalToDeviceUnits(280);
 
-        var ok = new Button { Text = "Save", AutoSize = true };
-        var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+        Theme.StyleTextBox(_a);
+        Theme.StyleTextBox(_b);
+        var ok = FlatButton("Save", primary: true);
+        var cancel = FlatButton("Cancel", primary: false);
+        cancel.DialogResult = DialogResult.Cancel;
         ok.Click += (_, _) =>
         {
             if (_a.Text.Length < 8) MessageBox.Show(this, "Use at least 8 characters. Longer is safer: this password protects full control of your PC.", Text);
@@ -279,7 +297,7 @@ sealed class PasswordDialog : Form
             Text = "Your phone will ask for this. It is never sent anywhere, not even to the server.",
             AutoSize = true,
             MaximumSize = new Size(300, 0),
-            ForeColor = SystemColors.GrayText,
+            ForeColor = Theme.Muted,
             Margin = new Padding(3, 10, 3, 3),
         });
         var buttons = new FlowLayoutPanel { AutoSize = true, Margin = new Padding(0, 10, 0, 0) };
@@ -287,5 +305,29 @@ sealed class PasswordDialog : Form
         buttons.Controls.Add(cancel);
         t.Controls.Add(buttons);
         Controls.Add(t);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.DarkTitleBar(Handle);
+    }
+
+    static Button FlatButton(string text, bool primary)
+    {
+        var b = new Button
+        {
+            Text = text,
+            AutoSize = true,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = primary ? Theme.Violet : Color.FromArgb(30, 33, 50),
+            ForeColor = Color.White,
+            Font = Theme.Font(10f, FontStyle.Bold),
+            Padding = new Padding(14, 4, 14, 4),
+            Cursor = Cursors.Hand,
+        };
+        b.FlatAppearance.BorderSize = primary ? 0 : 1;
+        b.FlatAppearance.BorderColor = Theme.CardBorder;
+        return b;
     }
 }

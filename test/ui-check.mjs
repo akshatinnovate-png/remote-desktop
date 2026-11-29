@@ -48,7 +48,7 @@ try {
   await page.fill('#password-input', 'not the password');
   await page.click('#connect-button');
   await page.waitForSelector('#dialog:not([hidden])');
-  assert.match(await page.textContent('#dialog-body'), new RegExp(agent.fingerprint));
+  assert.ok((await page.textContent('#dialog-body')).includes(agent.fingerprint.replaceAll(' ', '')));
   await shot('2-fingerprint');
   await page.click('#dialog-ok');
   await page.waitForFunction(() => document.querySelector('#connect-status').textContent.includes('Wrong password'));

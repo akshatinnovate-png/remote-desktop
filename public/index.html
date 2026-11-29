@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#0f1115">
+  <meta name="theme-color" content="#07080d">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -15,35 +15,89 @@
   <script type="module" src="/js/app.js"></script>
 </head>
 <body>
+  <!-- Animated backdrop -->
+  <div class="backdrop" aria-hidden="true">
+    <span class="orb orb-1"></span>
+    <span class="orb orb-2"></span>
+    <span class="orb orb-3"></span>
+    <div class="grid-floor"></div>
+    <div class="noise"></div>
+  </div>
+
+  <!-- SVG symbols used across the UI -->
+  <svg class="svg-defs" width="0" height="0" aria-hidden="true">
+    <defs>
+      <linearGradient id="g-accent" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#5b8cff"/>
+        <stop offset=".55" stop-color="#9b5cff"/>
+        <stop offset="1" stop-color="#22d3ee"/>
+      </linearGradient>
+    </defs>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.5"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path d="M14 2v5h5"/></symbol>
+    <symbol id="i-drive" viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5 13l2-8h10l2 8M17 16.5h.01"/></symbol>
+  </svg>
+
   <!-- ===== Connect screen ===== -->
   <main id="connect-view" class="view">
     <div class="connect-inner">
-      <header class="brand">
-        <img src="/icon.svg" alt="" width="44" height="44">
-        <div>
-          <h1>Remote Desktop</h1>
-          <p class="muted">Control your PC from this phone</p>
+      <header class="hero">
+        <div class="logo-wrap">
+          <div class="logo-ring"></div>
+          <img src="/icon.svg" alt="" width="64" height="64" class="logo">
         </div>
+        <h1><span class="grad-text">Remote</span> Desktop</h1>
+        <p class="tagline">Your PC, in your pocket.</p>
       </header>
 
-      <form id="connect-form" class="card" autocomplete="off" novalidate>
-        <label for="code-input">PC code</label>
-        <input id="code-input" name="code" inputmode="numeric" autocomplete="off" placeholder="123 456 789" maxlength="11" required>
-        <label for="password-input">Password</label>
-        <div class="password-row">
-          <input id="password-input" name="password" type="password" autocomplete="current-password" placeholder="Set on the PC" required>
-          <button type="button" id="toggle-password" class="ghost small" aria-label="Show password">Show</button>
+      <form id="connect-form" class="glass card" autocomplete="off" novalidate>
+        <label for="code-input" class="field-label"><svg class="ic"><use href="#i-monitor"/></svg> PC code</label>
+        <div class="field code-field">
+          <input id="code-input" name="code" inputmode="numeric" autocomplete="off" placeholder="000 000 000" maxlength="11" required>
         </div>
-        <button id="connect-button" type="submit" class="primary">Connect</button>
+
+        <label for="password-input" class="field-label"><svg class="ic"><use href="#i-key"/></svg> Password</label>
+        <div class="field password-row">
+          <input id="password-input" name="password" type="password" autocomplete="current-password" placeholder="Set on your PC" required>
+          <button type="button" id="toggle-password" class="icon-btn" aria-label="Show password"><svg class="ic"><use href="#i-eye"/></svg></button>
+        </div>
+
+        <button id="connect-button" type="submit" class="primary big">
+          <span class="btn-shine" aria-hidden="true"></span>
+          <span class="btn-label">Connect</span>
+          <span class="spinner" aria-hidden="true"></span>
+        </button>
+
+        <ol id="connect-steps" class="steps" hidden aria-hidden="true">
+          <li data-step="connecting"><span class="dot"></span>Server</li>
+          <li data-step="waiting"><span class="dot"></span>Your PC</li>
+          <li data-step="verifying"><span class="dot"></span>Identity</li>
+          <li data-step="authenticating"><span class="dot"></span>Password</li>
+        </ol>
         <p id="connect-status" class="status" role="status" aria-live="polite"></p>
       </form>
+
+      <ul class="features" aria-label="Highlights">
+        <li><svg class="ic"><use href="#i-shield"/></svg><span>End-to-end<br>encrypted</span></li>
+        <li><svg class="ic"><use href="#i-lock"/></svg><span>Works on the<br>lock screen</span></li>
+        <li><svg class="ic"><use href="#i-bolt"/></svg><span>Nothing to<br>install</span></li>
+      </ul>
 
       <section id="saved-section" class="saved" hidden>
         <h2>Your PCs</h2>
         <ul id="saved-list"></ul>
       </section>
 
-      <p class="fineprint">This phone remembers PC codes and their fingerprints, never your password. Everything between this phone and your PC is end-to-end encrypted.</p>
+      <p class="fineprint">This phone remembers PC codes and fingerprints, never your password.</p>
     </div>
   </main>
 
@@ -51,12 +105,25 @@
   <main id="viewer-view" class="view" hidden>
     <div id="stage" class="stage">
       <canvas id="screen"></canvas>
-      <div id="stage-message" class="stage-message">Waiting for the screen…</div>
+      <div id="touch-fx" class="touch-fx" aria-hidden="true"></div>
+      <div id="stage-message" class="stage-message">
+        <div class="radar" aria-hidden="true"><span></span><span></span><span></span><svg class="ic"><use href="#i-monitor"/></svg></div>
+        <p>Waiting for the screen…</p>
+      </div>
     </div>
 
-    <div id="badge" class="badge" hidden></div>
+    <div id="hud" class="hud glass" aria-live="off">
+      <span class="live-dot"></span>
+      <span id="hud-name" class="hud-name">PC</span>
+      <span class="hud-sep"></span>
+      <span id="hud-fps" class="hud-stat">0 fps</span>
+      <span id="hud-rate" class="hud-stat">0 KB/s</span>
+    </div>
 
-    <div id="keys-panel" class="panel keys-panel" hidden>
+    <div id="badge" class="badge glass" hidden></div>
+
+    <div id="keys-panel" class="panel glass keys-panel" hidden>
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="key-row">
         <button data-key="Escape">Esc</button>
         <button data-key="Tab">Tab</button>
@@ -98,17 +165,19 @@
       </div>
     </div>
 
-    <div id="files-panel" class="panel files-panel" hidden>
+    <div id="files-panel" class="panel glass files-panel" hidden>
+      <div class="sheet-handle" aria-hidden="true"></div>
       <div class="files-head">
-        <button id="files-up" class="ghost small" aria-label="Up one folder">↑ Up</button>
+        <button id="files-up" class="chip-btn" aria-label="Up one folder">↑ Up</button>
         <div id="files-path" class="files-path">This PC</div>
-        <button id="files-close" class="ghost small" aria-label="Close files">Close</button>
+        <button id="files-close" class="chip-btn" aria-label="Close files">Close</button>
       </div>
       <ul id="files-list" class="files-list"></ul>
       <ul id="downloads" class="downloads"></ul>
     </div>
 
-    <div id="settings-panel" class="panel settings-panel" hidden>
+    <div id="settings-panel" class="panel glass settings-panel" hidden>
+      <div class="sheet-handle" aria-hidden="true"></div>
       <label for="quality-select">Picture</label>
       <select id="quality-select">
         <option value="fast">Fast (lower quality)</option>
@@ -119,8 +188,10 @@
         <label for="screen-select">Monitor</label>
         <select id="screen-select"></select>
       </div>
-      <button id="fit-button" class="ghost">Fit screen to phone</button>
-      <button id="fullscreen-button" class="ghost">Full screen</button>
+      <div class="settings-buttons">
+        <button id="fit-button" class="chip-btn">Fit to phone</button>
+        <button id="fullscreen-button" class="chip-btn">Full screen</button>
+      </div>
       <p class="muted small-text" id="pc-info"></p>
       <details class="help">
         <summary>Touch controls</summary>
@@ -136,7 +207,7 @@
       </details>
     </div>
 
-    <nav class="toolbar" aria-label="Remote controls">
+    <nav class="toolbar glass" aria-label="Remote controls">
       <button id="btn-keyboard" aria-label="Keyboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h1M10 10h1M14 10h1M18 10h1M7 14h10"/></svg><span>Type</span></button>
       <button id="btn-keys" aria-label="Special keys"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg><span>Keys</span></button>
       <button id="btn-files" aria-label="Files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Files</span></button>
@@ -150,7 +221,8 @@
 
   <!-- ===== Dialogs ===== -->
   <div id="dialog" class="dialog-backdrop" hidden>
-    <div class="dialog card" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+    <div class="dialog glass" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <div class="dialog-icon" aria-hidden="true"><svg class="ic"><use id="dialog-icon-use" href="#i-shield"/></svg></div>
       <h2 id="dialog-title"></h2>
       <div id="dialog-body"></div>
       <div class="dialog-actions">
