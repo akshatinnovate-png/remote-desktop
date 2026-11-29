@@ -98,8 +98,9 @@ JavaScript. Build that first with
 Download `RemoteDesktop.exe` from the [Releases page](https://github.com/akshatinnovate-png/remote-desktop/releases)
 and run it. (Every push also builds one: Actions tab → Build → Artifacts → `RemoteDesktop-windows`.)
 
-To publish a new release, push a version tag, e.g. `git tag v0.2.0 && git push origin v0.2.0`.
-GitHub Actions builds the .exe on Windows, runs the tests and attaches it to a new release.
+To publish a new release: on GitHub open **Actions → Build → Run workflow**, enter a version
+such as `v0.2.0`, and run it (or push a tag like `v0.2.0`). GitHub Actions runs the tests,
+builds the .exe on Windows and attaches it to a new release.
 
 1. Windows asks for administrator rights (needed to install the background service).
 2. Windows SmartScreen may warn that the app is unrecognised, because it is not code-signed.

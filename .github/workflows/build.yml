@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Publish a release with this version (e.g. v0.1.0). Leave empty to just build."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -43,14 +48,15 @@ jobs:
           name: RemoteDesktop-windows
           path: build/windows/RemoteDesktop.exe
           if-no-files-found: error
-      - name: Publish GitHub release (version tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub release (version tag pushed, or version given when run manually)
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_version != '')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release_version || github.ref_name }}
         run: |
           $hash = (Get-FileHash build/windows/RemoteDesktop.exe -Algorithm SHA256).Hash.ToLower()
           Copy-Item .github/release-notes.md notes.md
           Add-Content notes.md "`nSHA-256 of RemoteDesktop.exe: ``$hash``"
-          gh release create $env:TAG build/windows/RemoteDesktop.exe --title "Remote Desktop $env:TAG" --notes-file notes.md --prerelease
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "Version must look like v1.2.3, got '$env:TAG'" }
+          gh release create $env:TAG build/windows/RemoteDesktop.exe --target $env:GITHUB_SHA --title "Remote Desktop $env:TAG" --notes-file notes.md --prerelease
