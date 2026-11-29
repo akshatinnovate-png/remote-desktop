@@ -3,6 +3,8 @@
 using System.Text.Json.Nodes;
 using RemoteDesktop.Core;
 
+if (args.FirstOrDefault() == "--selftest") return SelfTest.Run();
+
 var opts = new Dictionary<string, string>();
 for (int i = 0; i + 1 < args.Length; i += 2) opts[args[i].TrimStart('-')] = args[i + 1];
 
@@ -28,6 +30,38 @@ using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 _ = Task.Run(() => { Console.In.ReadToEnd(); cts.Cancel(); }); // exit when the test closes stdin
 await agent.RunAsync(cts.Token);
+return 0;
+
+static class SelfTest
+{
+    // Checks TileDiff on a 200x150 image (tiles of 64: columns at x 0/64/128/192, rows at y 0/64/128).
+    public static int Run()
+    {
+        const int w = 200, h = 150, stride = w * 4;
+        var checks = new (string Name, (int X, int Y)[] Pixels, TileDiff.Rect[] Expected)[]
+        {
+            ("no change", [], []),
+            ("one pixel", [(70, 10)], [new(64, 0, 64, 64)]),
+            ("run of tiles", [(5, 5), (70, 5), (130, 5)], [new(0, 0, 192, 64)]),
+            ("vertical merge", [(10, 10), (10, 80)], [new(0, 0, 64, 128)]),
+            ("partial edge tile", [(199, 149)], [new(192, 128, 8, 22)]),
+            ("separate areas", [(10, 10), (199, 149)], [new(0, 0, 64, 64), new(192, 128, 8, 22)]),
+        };
+        var failed = 0;
+        foreach (var (name, pixels, expected) in checks)
+        {
+            var prev = new byte[stride * h];
+            var cur = new byte[stride * h];
+            foreach (var (x, y) in pixels) cur[y * stride + x * 4 + 1] = 200;
+            var got = TileDiff.Find(prev, cur, w, h, stride);
+            var ok = got.SequenceEqual(expected);
+            Console.WriteLine($"{(ok ? "ok" : "FAIL")} {name}: {string.Join(" ", got)}");
+            if (!ok) failed++;
+        }
+        Console.WriteLine(failed == 0 ? "SELFTEST OK" : $"SELFTEST FAILED ({failed})");
+        return failed == 0 ? 0 : 1;
+    }
+}
 
 sealed class FakeHost : IAgentHost
 {
@@ -43,10 +77,14 @@ sealed class FakeHost : IAgentHost
 
     public Task<CapturedFrame?> CaptureAsync(int screen, int maxW, double quality, bool force, CancellationToken ct)
     {
-        if (!force && Interlocked.Exchange(ref _changes, 0) == 0) return Task.FromResult<CapturedFrame?>(null);
+        var changed = Interlocked.Exchange(ref _changes, 0) == 1;
+        if (!force && !changed) return Task.FromResult<CapturedFrame?>(null);
         var s = Screens()[screen];
         var w = Math.Min(maxW, s.W);
-        return Task.FromResult<CapturedFrame?>(new CapturedFrame(w, s.H * w / s.W, Jpeg));
+        var h = s.H * w / s.W;
+        // Full image when forced, otherwise a partial update like a real screen change.
+        FrameRect[] rects = force ? [new(0, 0, w, h, Jpeg)] : [new(64, 128, 192, 64, Jpeg), new(0, h - 64, w, 64, Jpeg)];
+        return Task.FromResult<CapturedFrame?>(new CapturedFrame(w, h, rects));
     }
 
     void Emit(JsonObject o)

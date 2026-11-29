@@ -8,7 +8,7 @@ namespace RemoteDesktop.Core;
 // One phone connection: handshake, then screen frames out and input/file requests in.
 sealed class AgentSession : IAsyncDisposable
 {
-    const int MaxFramesInFlight = 2;
+    const int MaxFramesInFlight = 3;
     const int FileChunk = 256 * 1024;
     const int FileWindow = 8;
     static readonly TimeSpan AuthTimeout = TimeSpan.FromMinutes(2);
@@ -241,7 +241,7 @@ sealed class AgentSession : IAsyncDisposable
             {
                 Interlocked.Increment(ref _framesInFlight);
                 var id = ++_frameId;
-                await SendAsync(Protocol.EncodeFrame(id, frame.StreamW, frame.StreamH, 0, 0, frame.StreamW, frame.StreamH, frame.Jpeg), ct);
+                await SendAsync(Protocol.EncodeFrameRects(id, frame.StreamW, frame.StreamH, frame.Rects), ct);
             }
             await _wake.WaitAsync(_host.FrameDelayMs(frame is not null), ct);
         }
@@ -253,6 +253,9 @@ sealed class AgentSession : IAsyncDisposable
     {
         switch ((string?)msg["t"])
         {
+            case "ping":
+                await SendJsonAsync(new JsonObject { ["t"] = "pong", ["ts"] = Num(msg["ts"], 0) }, ct);
+                break;
             case "ack":
                 if (Interlocked.Decrement(ref _framesInFlight) < 0) Interlocked.Exchange(ref _framesInFlight, 0);
                 Wake();

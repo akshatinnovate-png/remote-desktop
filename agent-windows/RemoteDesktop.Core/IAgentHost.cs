@@ -2,7 +2,11 @@ namespace RemoteDesktop.Core;
 
 public sealed record ScreenInfo(int W, int H, bool Primary, string Name);
 
-public sealed record CapturedFrame(int StreamW, int StreamH, byte[] Jpeg);
+// One changed area of the screen image, as a JPEG.
+public sealed record FrameRect(int X, int Y, int W, int H, byte[] Jpeg);
+
+// A screen update: the rectangles that changed inside a StreamW x StreamH image.
+public sealed record CapturedFrame(int StreamW, int StreamH, IReadOnlyList<FrameRect> Rects);
 
 // Platform side of the agent: what is on screen, and how to act on it.
 // Methods may be called from any thread; implementations marshal as needed.

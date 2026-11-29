@@ -77,8 +77,11 @@ test('connects with the right password and streams the screen', async () => {
   assert.equal(r.session.identityEvent.fingerprint, agent.fingerprint);
   const frame = await nextEvent(r.session, 'frame');
   assert.equal(frame.streamW, 1280);
-  assert.equal(frame.jpeg[0], 0xff); // JPEG start-of-image marker
-  assert.equal(frame.jpeg[1], 0xd8);
+  assert.equal(frame.rects[0].jpeg[0], 0xff); // JPEG start-of-image marker
+  assert.equal(frame.rects[0].jpeg[1], 0xd8);
+  r.session.send({ t: 'ping', ts: 1234.5 });
+  const pong = await nextEvent(r.session, 'message', (m) => m.t === 'pong');
+  assert.equal(pong.ts, 1234.5);
   r.session.close();
 });
 

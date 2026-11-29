@@ -4,7 +4,7 @@
 //   'status'      { stage: 'connecting'|'waiting'|'verifying'|'authenticating' }
 //   'identity'    { fingerprint, idKey, name, pinned }  -> call session.trust() or session.close()
 //   'open'        { name, screens, status, fingerprint, idKey }
-//   'frame'       { id, streamW, streamH, x, y, w, h, jpeg }   -> call session.ack(id) after drawing
+//   'frame'       { id, streamW, streamH, rects: [{ x, y, w, h, jpeg }] }   -> call session.ack(id) after drawing
 //   'message'     JSON message from the PC (fs, file-*, status, ...)
 //   'filechunk'   { rid, data }
 //   'close'       { reason, retryAfter?, message }
@@ -144,7 +144,10 @@ export class RemoteSession extends EventTarget {
     if (this.stage === 'open') {
       if (isText) throw new Error('Unencrypted message after sign-in');
       const m = decodeMessage(await this.channel.open(data));
-      if (m.type === MSG.FRAME) this.emit('frame', m);
+      if (m.type === MSG.FRAME) {
+        // Older single-rectangle frames: present them like a one-rectangle update.
+        this.emit('frame', { id: m.id, streamW: m.streamW, streamH: m.streamH, rects: [{ x: m.x, y: m.y, w: m.w, h: m.h, jpeg: m.jpeg }] });
+      } else if (m.type === MSG.FRAME_RECTS) this.emit('frame', m);
       else if (m.type === MSG.FILE_CHUNK) this.emit('filechunk', m);
       else this.emit('message', m.body);
     }

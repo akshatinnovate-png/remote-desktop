@@ -493,3 +493,7 @@ body.viewing .backdrop { display: none; }
   .stage { bottom: calc(var(--toolbar-h) + 12px + var(--safe-bottom)); }
   .panel { max-height: calc(100% - var(--toolbar-h) - 30px); bottom: calc(var(--toolbar-h) + 12px + var(--safe-bottom)); }
 }
+
+.hud-stat.good { color: var(--ok); }
+.hud-stat.meh { color: var(--warn); }
+.hud-stat.bad { color: var(--danger); }

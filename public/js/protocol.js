@@ -6,7 +6,7 @@ export const PROTOCOL_VERSION = 1;
 export const PBKDF2_ITERATIONS = 310000;
 
 // Plaintext message types inside an encrypted record (first byte).
-export const MSG = Object.freeze({ JSON: 1, FRAME: 2, FILE_CHUNK: 3 });
+export const MSG = Object.freeze({ JSON: 1, FRAME: 2, FILE_CHUNK: 3, FRAME_RECTS: 4 });
 
 // Direction byte at the start of every record's IV.
 export const DIR = Object.freeze({ PHONE: 1, AGENT: 2 });
@@ -233,6 +233,30 @@ export function encodeFrame({ id, streamW, streamH, x = 0, y = 0, w, h, jpeg }) 
   return concat(head, jpeg);
 }
 
+// Several changed rectangles of one screen update, drawn together and acknowledged once:
+// id u32, streamW u16, streamH u16, count u16, then per rectangle x u16, y u16, w u16, h u16, len u32, JPEG bytes.
+export function encodeFrameRects({ id, streamW, streamH, rects }) {
+  const head = new Uint8Array(1 + 10);
+  const dv = new DataView(head.buffer);
+  head[0] = MSG.FRAME_RECTS;
+  dv.setUint32(1, id >>> 0);
+  dv.setUint16(5, streamW);
+  dv.setUint16(7, streamH);
+  dv.setUint16(9, rects.length);
+  const parts = [head];
+  for (const r of rects) {
+    const rh = new Uint8Array(12);
+    const rv = new DataView(rh.buffer);
+    rv.setUint16(0, r.x);
+    rv.setUint16(2, r.y);
+    rv.setUint16(4, r.w);
+    rv.setUint16(6, r.h);
+    rv.setUint32(8, r.jpeg.length);
+    parts.push(rh, r.jpeg);
+  }
+  return concat(...parts);
+}
+
 export function encodeFileChunk(rid, bytes) {
   const head = new Uint8Array(5);
   head[0] = MSG.FILE_CHUNK;
@@ -259,6 +283,20 @@ export function decodeMessage(plain) {
         h: dv.getUint16(15),
         jpeg: p.subarray(17),
       };
+    case MSG.FRAME_RECTS: {
+      if (p.length < 11) throw new Error('Frame too short');
+      const count = dv.getUint16(9);
+      const rects = [];
+      let off = 11;
+      for (let i = 0; i < count; i++) {
+        if (off + 12 > p.length) throw new Error('Frame truncated');
+        const len = dv.getUint32(off + 8);
+        if (off + 12 + len > p.length) throw new Error('Frame truncated');
+        rects.push({ x: dv.getUint16(off), y: dv.getUint16(off + 2), w: dv.getUint16(off + 4), h: dv.getUint16(off + 6), jpeg: p.subarray(off + 12, off + 12 + len) });
+        off += 12 + len;
+      }
+      return { type: MSG.FRAME_RECTS, id: dv.getUint32(1), streamW: dv.getUint16(5), streamH: dv.getUint16(7), rects };
+    }
     case MSG.FILE_CHUNK:
       if (p.length < 5) throw new Error('Chunk too short');
       return { type: MSG.FILE_CHUNK, rid: dv.getUint32(1), data: p.subarray(5) };

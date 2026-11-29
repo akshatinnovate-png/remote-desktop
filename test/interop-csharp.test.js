@@ -109,12 +109,24 @@ test('phone signs in to the C# agent and gets frames', { skip }, async () => {
   const frame = await nextEvent(r.session, 'frame');
   assert.equal(frame.streamW, 1280);
   assert.equal(frame.streamH, 720);
-  assert.deepEqual([...frame.jpeg.subarray(0, 2)], [0xff, 0xd8]);
+  assert.equal(frame.rects.length, 1, 'first frame is the whole screen');
+  assert.deepEqual([frame.rects[0].x, frame.rects[0].y, frame.rects[0].w, frame.rects[0].h], [0, 0, 1280, 720]);
+  assert.deepEqual([...frame.rects[0].jpeg.subarray(0, 2)], [0xff, 0xd8]);
 
   r.session.ack(frame.id);
   r.session.send({ t: 'view', screen: 1, maxW: 640, quality: 0.5 });
   const f2 = await nextEvent(r.session, 'frame', (f) => f.streamW === 640);
   assert.equal(f2.streamH, 512);
+  r.session.ack(f2.id);
+
+  // After input, only the changed areas are sent.
+  r.session.send({ t: 'mouse', k: 'move', x: 0.1, y: 0.1 });
+  const partial = await nextEvent(r.session, 'frame', (f) => f.rects.length === 2);
+  assert.deepEqual(partial.rects.map((x) => [x.x, x.y, x.w, x.h]), [[64, 128, 192, 64], [0, 448, 640, 64]]);
+
+  r.session.send({ t: 'ping', ts: 42.5 });
+  const pong = await nextEvent(r.session, 'message', (m) => m.t === 'pong');
+  assert.equal(pong.ts, 42.5);
   r.session.close();
 });
 
@@ -171,4 +183,16 @@ test('files list and download from the C# agent', { skip }, async () => {
   await nextEvent(session, 'message', (m) => m.rid === 5 && m.t === 'file-end');
   assert.ok(Buffer.concat(chunks).equals(fs.readFileSync(path.join(filesDir, 'sub', 'data.bin'))));
   session.close();
+});
+
+test('C# screen change detection finds the right rectangles', { skip }, async () => {
+  const out = await new Promise((resolve) => {
+    const p = spawn('dotnet', [dll, '--selftest']);
+    let text = '';
+    p.stdout.on('data', (d) => (text += d));
+    p.stderr.on('data', (d) => (text += d));
+    p.on('exit', (code) => resolve({ code, text }));
+  });
+  assert.equal(out.code, 0, out.text);
+  assert.match(out.text, /SELFTEST OK/);
 });

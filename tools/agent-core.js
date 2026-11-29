@@ -34,7 +34,7 @@ import {
 const AUTH_TIMEOUT_MS = 120_000; // the phone user may be checking the fingerprint
 const FREE_ATTEMPTS = 5;
 const MAX_LOCKOUT_MS = 3_600_000;
-const MAX_FRAMES_IN_FLIGHT = 2;
+const MAX_FRAMES_IN_FLIGHT = 3;
 const FILE_CHUNK = 256 * 1024;
 const FILE_WINDOW = 8;
 
@@ -323,6 +323,9 @@ class AgentSession {
 
   async handle(msg) {
     switch (msg.t) {
+      case 'ping':
+        await this.sendJson({ t: 'pong', ts: Number(msg.ts) || 0 });
+        break;
       case 'ack':
         this.framesInFlight = Math.max(0, this.framesInFlight - 1);
         if (this.framesInFlight < MAX_FRAMES_IN_FLIGHT) this.scheduleFrame(0);

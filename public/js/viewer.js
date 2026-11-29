@@ -65,7 +65,7 @@ export class Viewer {
   // ----- drawing -----
 
   async drawFrame(frame) {
-    const { streamW, streamH, x, y, w, h, jpeg } = frame;
+    const { streamW, streamH, rects } = frame;
     let resized = false;
     if (this.canvas.width !== streamW || this.canvas.height !== streamH) {
       this.canvas.width = streamW;
@@ -74,9 +74,13 @@ export class Viewer {
       this.canvas.style.height = `${streamH}px`;
       resized = true;
     }
-    const bitmap = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }));
-    this.ctx.drawImage(bitmap, x, y, w, h);
-    bitmap.close?.();
+    // Decode every changed rectangle first, then draw them together (no half-updated screen).
+    const bitmaps = await Promise.all(rects.map((r) => createImageBitmap(new Blob([r.jpeg], { type: 'image/jpeg' }))));
+    bitmaps.forEach((bmp, i) => {
+      const r = rects[i];
+      this.ctx.drawImage(bmp, r.x, r.y, r.w, r.h);
+      bmp.close?.();
+    });
     if (resized) this.fit();
     if (!this.hasFrame) {
       this.hasFrame = true;

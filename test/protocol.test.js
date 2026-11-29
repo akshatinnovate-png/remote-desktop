@@ -9,6 +9,7 @@ import {
   encodeFrame,
   encodeJson,
   encodeFileChunk,
+  encodeFrameRects,
   decodeMessage,
   normalizeCode,
   generateCode,
@@ -79,6 +80,20 @@ test('frame and file chunk encoding round-trips', () => {
   assert.equal(f.type, MSG.FRAME);
   assert.deepEqual([f.id, f.streamW, f.streamH, f.x, f.y, f.w, f.h], [7, 1920, 1080, 10, 20, 30, 40]);
   assert.deepEqual([...f.jpeg], [...jpeg]);
+  const multi = decodeMessage(
+    encodeFrameRects({
+      id: 9,
+      streamW: 1600,
+      streamH: 900,
+      rects: [
+        { x: 0, y: 64, w: 128, h: 64, jpeg: new Uint8Array([0xff, 0xd8, 7]) },
+        { x: 640, y: 832, w: 960, h: 68, jpeg: new Uint8Array([0xff, 0xd8, 8, 9]) },
+      ],
+    }),
+  );
+  assert.equal(multi.type, MSG.FRAME_RECTS);
+  assert.deepEqual([multi.id, multi.streamW, multi.streamH, multi.rects.length], [9, 1600, 900, 2]);
+  assert.deepEqual([multi.rects[1].x, multi.rects[1].y, multi.rects[1].w, multi.rects[1].h, ...multi.rects[1].jpeg], [640, 832, 960, 68, 0xff, 0xd8, 8, 9]);
   const c = decodeMessage(encodeFileChunk(99, new Uint8Array([5, 6])));
   assert.equal(c.rid, 99);
   assert.deepEqual([...c.data], [5, 6]);

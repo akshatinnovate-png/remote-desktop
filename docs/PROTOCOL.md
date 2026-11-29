@@ -101,16 +101,22 @@ First byte is the type:
 | 1 | JSON | UTF-8 JSON object |
 | 2 | Frame | `id u32, streamW u16, streamH u16, x u16, y u16, w u16, h u16`, then JPEG bytes (all big-endian) |
 | 3 | File chunk | `rid u32`, then raw bytes |
+| 4 | Frame (changed areas) | `id u32, streamW u16, streamH u16, count u16`, then per rectangle `x u16, y u16, w u16, h u16, len u32` and `len` JPEG bytes |
 
 A frame's JPEG covers the rectangle `(x, y, w, h)` of a `streamW × streamH` image
-of the current monitor. Version 1 agents send whole frames (`x=y=0`, `w=streamW`, `h=streamH`).
+of the current monitor. Type 4 carries only the rectangles that changed since the
+previous update (the Windows agent compares 64×64 tiles); the phone decodes them all,
+draws them together and acknowledges the update once. Agents send the whole image when
+the picture size changes, when asked to (`view`), or when most of the screen changed.
+Phones accept both type 2 and type 4.
 
 ### Phone → agent JSON
 
 | Message | Meaning |
 |---|---|
 | `{"t":"view","screen":0,"maxW":1600,"quality":0.6}` | Pick monitor, max stream width (320–3840), JPEG quality (0.1–0.95) |
-| `{"t":"ack","id":17}` | Frame drawn. The agent keeps at most 2 frames un-acknowledged |
+| `{"t":"ack","id":17}` | Frame drawn. The agent keeps at most 3 frames un-acknowledged |
+| `{"t":"ping","ts":1234.5}` | Latency check; the agent answers `{"t":"pong","ts":…}` with the same value |
 | `{"t":"mouse","k":"move"\|"down"\|"up","x":0.5,"y":0.25,"b":0}` | `x`,`y` are 0–1 on the current monitor; `b` 0 left, 1 middle, 2 right |
 | `{"t":"wheel","dx":0,"dy":120}` | Scroll, in phone CSS pixels. Positive `dy` scrolls down. Agent maps ~40 px to one wheel notch |
 | `{"t":"text","s":"hello"}` | Type Unicode text (≤ 4096 chars) |

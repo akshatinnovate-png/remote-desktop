@@ -18,6 +18,8 @@ sealed class WindowsHost : IAgentHost, IDisposable
     Bitmap? _scaled;
     byte[]? _lastPixels;
     byte[]? _pixels;
+    int _lastW;
+    int _lastH;
     double _wheelX;
     double _wheelY;
 
@@ -156,11 +158,13 @@ sealed class WindowsHost : IAgentHost, IDisposable
             frame = _scaled;
         }
 
-        // Skip sending if nothing changed.
+        // Copy the pixels out and work out which parts changed since the last capture.
         var data = frame.LockBits(new Rectangle(0, 0, sw, sh), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        int stride;
         try
         {
-            var len = Math.Abs(data.Stride) * sh;
+            stride = Math.Abs(data.Stride);
+            var len = stride * sh;
             if (_pixels is null || _pixels.Length != len) _pixels = new byte[len];
             Marshal.Copy(data.Scan0, _pixels, 0, len);
         }
@@ -168,15 +172,43 @@ sealed class WindowsHost : IAgentHost, IDisposable
         {
             frame.UnlockBits(data);
         }
-        var unchanged = _lastPixels is not null && _lastPixels.AsSpan().SequenceEqual(_pixels);
-        (_lastPixels, _pixels) = (_pixels, _lastPixels);
-        if (unchanged && !force) return null;
 
-        using var ms = new MemoryStream();
+        var full = new TileDiff.Rect(0, 0, sw, sh);
+        List<TileDiff.Rect> rects;
+        if (force || _lastPixels is null || _lastPixels.Length != _pixels.Length || _lastW != sw || _lastH != sh)
+        {
+            rects = [full];
+        }
+        else
+        {
+            rects = TileDiff.Find(_lastPixels, _pixels, sw, sh, stride);
+            // Many scattered changes (scrolling, video): one whole image is smaller and faster.
+            long area = rects.Sum(rc => (long)rc.W * rc.H);
+            if (rects.Count > 24 || area > (long)sw * sh * 6 / 10) rects = [full];
+        }
+        (_lastPixels, _pixels) = (_pixels, _lastPixels);
+        _lastW = sw;
+        _lastH = sh;
+        if (rects.Count == 0) return null;
+
         using var ep = new EncoderParameters(1);
         ep.Param[0] = new EncoderParameter(Encoder.Quality, (long)Math.Round(quality * 100));
-        frame.Save(ms, _jpegCodec, ep);
-        return new CapturedFrame(sw, sh, ms.ToArray());
+        var parts = new List<FrameRect>(rects.Count);
+        foreach (var rc in rects)
+        {
+            using var ms = new MemoryStream();
+            if (rc == full)
+            {
+                frame.Save(ms, _jpegCodec, ep);
+            }
+            else
+            {
+                using var piece = frame.Clone(new Rectangle(rc.X, rc.Y, rc.W, rc.H), PixelFormat.Format32bppRgb);
+                piece.Save(ms, _jpegCodec, ep);
+            }
+            parts.Add(new FrameRect(rc.X, rc.Y, rc.W, rc.H, ms.ToArray()));
+        }
+        return new CapturedFrame(sw, sh, parts);
     }
 
     static void DrawCursor(IntPtr hdc, Native.RECT monitor)

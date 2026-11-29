@@ -16,6 +16,7 @@ public static class Protocol
     public const byte MsgJson = 1;
     public const byte MsgFrame = 2;
     public const byte MsgFileChunk = 3;
+    public const byte MsgFrameRects = 4;
 
     public const byte DirPhone = 1;
     public const byte DirAgent = 2;
@@ -134,6 +135,30 @@ public static class Protocol
         BinaryPrimitives.WriteUInt16BigEndian(s[13..], (ushort)w);
         BinaryPrimitives.WriteUInt16BigEndian(s[15..], (ushort)h);
         jpeg.CopyTo(s[17..]);
+        return buf;
+    }
+
+    // id u32, streamW u16, streamH u16, count u16, then per rect: x, y, w, h (u16), len u32, JPEG.
+    public static byte[] EncodeFrameRects(uint id, int streamW, int streamH, IReadOnlyList<FrameRect> rects)
+    {
+        var buf = new byte[11 + rects.Sum(r => 12 + r.Jpeg.Length)];
+        var s = buf.AsSpan();
+        s[0] = MsgFrameRects;
+        BinaryPrimitives.WriteUInt32BigEndian(s[1..], id);
+        BinaryPrimitives.WriteUInt16BigEndian(s[5..], (ushort)streamW);
+        BinaryPrimitives.WriteUInt16BigEndian(s[7..], (ushort)streamH);
+        BinaryPrimitives.WriteUInt16BigEndian(s[9..], (ushort)rects.Count);
+        var off = 11;
+        foreach (var r in rects)
+        {
+            BinaryPrimitives.WriteUInt16BigEndian(s[off..], (ushort)r.X);
+            BinaryPrimitives.WriteUInt16BigEndian(s[(off + 2)..], (ushort)r.Y);
+            BinaryPrimitives.WriteUInt16BigEndian(s[(off + 4)..], (ushort)r.W);
+            BinaryPrimitives.WriteUInt16BigEndian(s[(off + 6)..], (ushort)r.H);
+            BinaryPrimitives.WriteUInt32BigEndian(s[(off + 8)..], (uint)r.Jpeg.Length);
+            r.Jpeg.CopyTo(s[(off + 12)..]);
+            off += 12 + r.Jpeg.Length;
+        }
         return buf;
     }
 

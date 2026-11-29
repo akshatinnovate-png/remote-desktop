@@ -275,7 +275,7 @@ function startSession(code, pw, { retry = false } = {}) {
 
   s.addEventListener('frame', async (e) => {
     stats.frames++;
-    stats.bytes += e.detail.jpeg.length;
+    for (const r of e.detail.rects) stats.bytes += r.jpeg.length;
     stats.last = performance.now();
     try {
       await viewer.drawFrame(e.detail);
@@ -286,6 +286,11 @@ function startSession(code, pw, { retry = false } = {}) {
 
   s.addEventListener('message', (e) => {
     const m = e.detail;
+    if (m.t === 'pong') {
+      const rtt = performance.now() - m.ts;
+      stats.rtt = stats.rtt == null ? rtt : stats.rtt * 0.6 + rtt * 0.4;
+      return;
+    }
     if (m.t === 'status') updateBadge(m);
     else files.handleMessage(m);
   });
@@ -364,6 +369,7 @@ function showViewer(name, fingerprint) {
   $('viewer-view').hidden = false;
   document.body.classList.add('viewing');
   $('hud-name').textContent = name;
+  stats.rtt = null;
   if (!viewer.hasFrame) $('stage-message').hidden = false;
   $('stage-message').textContent = 'Waiting for the screen…';
   document.title = `${name} · Remote Desktop`;
@@ -472,9 +478,13 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------- live stats (frames per second, data rate) ----------
 
-const stats = { frames: 0, bytes: 0, last: 0 };
+const stats = { frames: 0, bytes: 0, last: 0, rtt: null, tick: 0 };
 setInterval(() => {
   if ($('viewer-view').hidden) return;
+  // Round trip phone -> server -> PC -> server -> phone, measured every 2 seconds.
+  if (stats.tick++ % 2 === 0) session?.send({ t: 'ping', ts: performance.now() });
+  $('hud-ping').textContent = stats.rtt == null ? '– ms' : `${Math.round(stats.rtt)} ms`;
+  $('hud-ping').className = `hud-stat ${stats.rtt > 250 ? 'bad' : stats.rtt > 120 ? 'meh' : 'good'}`;
   $('hud-fps').textContent = `${stats.frames} fps`;
   const kb = stats.bytes / 1024;
   $('hud-rate').textContent = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB/s` : `${Math.round(kb)} KB/s`;
