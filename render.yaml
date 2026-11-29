@@ -1,0 +1,10 @@
+# One-click deploy of the connection server on Render (https://render.com).
+services:
+  - type: web
+    name: remote-desktop
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: TRUST_PROXY
+        value: "1"

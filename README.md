@@ -14,9 +14,9 @@ The PC must be switched on and connected to the internet.
 | Part | State |
 |---|---|
 | Connection server | Working, tested |
-| Phone web app | Working, tested against the mock PC |
+| Phone web app | Working, tested against the mock PC and the C# agent core |
+| Windows app | Built; not yet tested on a real PC |
 | Mock PC (for testing without Windows) | Working |
-| Windows app | Not started yet (next step) |
 
 ## How it works
 
@@ -70,8 +70,11 @@ In a second terminal, start a pretend PC that shares the current folder:
 npm run mock-agent -- --server ws://localhost:8080 --password "choose a password"
 ```
 
-It prints a code. Open http://localhost:8080, enter the code and password.
-To use your phone, open `http://<your computer's IP>:8080` while on the same Wi-Fi.
+It prints a code. Open http://localhost:8080 on the same computer, enter the code and password.
+
+Phones can't use a plain `http://192.168…` address: browsers only allow the
+encryption this app uses on `https://` pages (or `localhost`). To test from a
+phone, put the server online (below).
 
 ## Tests
 
@@ -83,9 +86,56 @@ npm test
 npm run test:ui
 ```
 
+`npm test` includes tests that run the Windows app's C# protocol code against the phone's
+JavaScript. Build that first with
+`dotnet build agent-windows/RemoteDesktop.InteropHost -c Release -o build/interop`
+(otherwise those tests are skipped).
+
 `test:ui` drives the phone page in a headless Chromium and needs Playwright installed.
 
+## Windows app
+
+Download `RemoteDesktop.exe` from the latest successful **Build** run on GitHub
+(Actions tab → Build → Artifacts → `RemoteDesktop-windows`), unzip it and run it.
+
+1. Windows asks for administrator rights (needed to install the background service).
+2. Windows SmartScreen may warn that the app is unrecognised, because it is not code-signed.
+   Click **More info → Run anyway**.
+3. In the window: enter your server address, click **Set password…**, then **Install and start**.
+4. Write down the 9-digit code. The status line shows **Online** when it is ready.
+
+What the installer does:
+- Copies the app to `C:\Program Files\RemoteDesktop` and adds a Start menu entry.
+- Creates the **Remote Desktop Agent** service (starts with Windows, runs as SYSTEM so it
+  works on the lock screen and sign-in screen).
+- Turns on the Windows policy that allows software to send Ctrl+Alt+Del
+  (`SoftwareSASGeneration`).
+- Keeps the code, identity key and password key in `C:\ProgramData\RemoteDesktop`,
+  readable only by SYSTEM and administrators. Logs are in the `logs` folder there.
+
+Optional: **Keep this PC awake when plugged in** stops sleep and hibernation on mains power,
+including with the laptop lid closed.
+
+To try it without installing the service: `RemoteDesktop.exe --console`. That mode works while
+you are signed in, but not on the lock screen.
+
+Build it yourself (Windows, macOS or Linux with the .NET 8 SDK):
+
+```bash
+dotnet publish agent-windows/RemoteDesktop.Agent -c Release -o build/windows
+```
+
 ## Putting the server online
+
+The quickest way is [Render](https://render.com): create a free account, choose
+**New → Blueprint**, pick this repository, and it uses `render.yaml`. You get an address
+like `https://remote-desktop-xxxx.onrender.com`. Put that address in the Windows app, and
+open it on your phone.
+
+On Render's free plan the server goes to sleep when unused and forgets its code list when
+it restarts. Both are handled: the PC reconnects and re-registers its code automatically,
+and the phone keeps retrying for a minute while the server wakes up. The first connection
+after a quiet period can take up to a minute.
 
 The server must be reachable from the internet over **HTTPS**, because phones
 need a secure page for the encryption to work. Any Node.js host with WebSocket
@@ -105,6 +155,7 @@ A `Dockerfile` is included.
 server/        connection server (Node.js)
 public/        phone web app (HTML/CSS/JS, no build step)
 public/js/protocol.js   encryption + message format, shared by everything
+agent-windows/ Windows app (C#): Core = protocol, Agent = Windows service + setup window
 tools/         reference PC agent logic + mock PC for testing
 docs/          protocol spec
 test/          automated tests

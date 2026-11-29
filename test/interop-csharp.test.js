@@ -121,6 +121,7 @@ test('phone signs in to the C# agent and gets frames', { skip }, async () => {
 test('input reaches the C# agent in order', { skip }, async () => {
   const { session } = await connect();
   events.length = 0;
+  const statusMessage = nextEvent(session, 'message', (m) => m.t === 'status'); // listen before it can arrive
   session.send({ t: 'mouse', k: 'down', x: 0.25, y: 0.75, b: 2 });
   session.send({ t: 'mouse', k: 'up', x: 0.25, y: 0.75, b: 2 });
   session.send({ t: 'text', s: 'héllo ✓' });
@@ -133,7 +134,7 @@ test('input reaches the C# agent in order', { skip }, async () => {
   assert.deepEqual(events[3], { type: 'key', key: 'Tab', mods: ['alt'] });
   assert.deepEqual(events[4], { type: 'wheel', dx: 0, dy: -80 });
   assert.equal(events[5].type, 'sas');
-  const status = await nextEvent(session, 'message', (m) => m.t === 'status');
+  const status = await statusMessage;
   assert.equal(status.desktop, 'locked');
   session.close();
 });

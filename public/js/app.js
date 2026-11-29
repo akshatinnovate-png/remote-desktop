@@ -183,7 +183,12 @@ const files = new FileBrowser({
   confirm: (text) => dialog({ title: 'Large file', body: para(text), ok: 'Download' }),
 });
 
-function startSession(code, pw) {
+let offlineRetries = 0;
+const OFFLINE_RETRY_MS = 5000;
+const OFFLINE_MAX_RETRIES = 12; // ~1 minute: covers a sleeping server waking up and the PC reconnecting
+
+function startSession(code, pw, { retry = false } = {}) {
+  if (!retry) offlineRetries = 0;
   const saved = findPc(code);
   const connectButton = $('connect-button');
   connectButton.disabled = true;
@@ -281,6 +286,14 @@ function startSession(code, pw) {
         renderSaved();
         setStatus('Forgotten. Connect again to check the new fingerprint.');
       } else setStatus(message, 'error');
+      return;
+    }
+    if (reason === 'offline' && offlineRetries < OFFLINE_MAX_RETRIES && password) {
+      offlineRetries++;
+      setStatus(`Waiting for your PC to come online… (${offlineRetries}/${OFFLINE_MAX_RETRIES})`);
+      setTimeout(() => {
+        if (s === session && password) startSession(code, password, { retry: true });
+      }, OFFLINE_RETRY_MS);
       return;
     }
     password = null;
