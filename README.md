@@ -118,7 +118,16 @@ including where it was last seen if it has gone offline.
 3. From then on: **Ring**, **Stop**, **Locate**, **Map**.
 
 Android doesn't let any app switch location on remotely; if it's off, you get the last
-position the phone knew. Details: [docs/FIND-MY-PHONE.md](docs/FIND-MY-PHONE.md).
+position the phone knew.
+
+**See the phone's screen on the PC (optional, Android 11+):** on the phone, open Settings →
+Accessibility → **Phone Finder screen sharing** → On. Then click **View screen** next to the
+phone in the PC app. There is no "Start now" prompt each time, but Android limits this kind
+of capture to a few pictures a second, so it's a live view rather than smooth video. Click
+to tap, drag to swipe, scroll with the wheel, and use Back / Home / Apps / Alerts. The phone
+shows a notification with **Stop sharing** while it's being viewed.
+
+Details: [docs/FIND-MY-PHONE.md](docs/FIND-MY-PHONE.md).
 
 ## AI assistant
 
