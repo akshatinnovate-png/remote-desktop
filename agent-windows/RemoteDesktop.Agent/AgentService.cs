@@ -71,7 +71,8 @@ sealed class AgentService : ServiceBase
 
         if (_helper is not null)
         {
-            Log.Write(_helper.HasExited ? $"[service] helper exited with code {_helper.ExitCode}" : $"[service] console session changed to {session}");
+            // ExitCode isn't readable for a process this object didn't start: just say it exited.
+            Log.Write(_helper.HasExited ? "[service] helper exited; starting it again" : $"[service] console session changed to {session}");
             KillHelper();
         }
 

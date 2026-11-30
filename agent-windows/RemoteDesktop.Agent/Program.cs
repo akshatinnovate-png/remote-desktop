@@ -63,6 +63,16 @@ static class Program
 
     static int RunAgent(bool viaService)
     {
+        // A crash anywhere should leave a trace in the log (the service then restarts us).
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write($"[fatal] {e.ExceptionObject}");
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            Log.Write($"[agent] background task failed: {e.Exception.GetBaseException()}");
+            e.SetObserved();
+        };
+        // Errors in the agent's small windows (curtain, phone notifications) are logged, not fatal.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => Log.Write($"[agent] window error: {e.Exception}");
         // Only one agent at a time.
         using var mutex = new Mutex(false, @"Global\RemoteDesktopAgentHelper");
         try
