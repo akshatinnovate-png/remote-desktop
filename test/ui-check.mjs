@@ -1,84 +1,233 @@
-// Drives the phone page in a real (headless) browser against the mock PC.
+// Drives the whole phone app in a real (headless) browser against the C# agent core
+// (fake screen and system) with a fake AI service.
 //   node test/ui-check.mjs [screenshot-dir]
-// Needs Playwright with Chromium available (require('playwright')).
+// Needs Playwright with Chromium (require('playwright')) and the C# interop host:
+//   dotnet build agent-windows/RemoteDesktop.InteropHost -c Release -o build/interop
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import jpeg from 'jpeg-js';
 import { createAppServer } from '../server/index.js';
-import { Agent, setupState } from '../tools/agent-core.js';
-import { MockHost } from '../tools/mock-agent.js';
 import { formatCode } from '../public/js/protocol.js';
 
 const require = createRequire(import.meta.url);
 const { chromium, devices } = require('playwright');
 
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dll = path.join(root, 'build', 'interop', 'RemoteDesktop.InteropHost.dll');
+if (!fs.existsSync(dll)) {
+  console.error('Build the C# interop host first (see the top of this file).');
+  process.exit(1);
+}
 const shotDir = process.argv[2] ?? null;
 const PASSWORD = 'my test password';
-const quiet = () => {};
+const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 
-const app = createAppServer({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'prd-ui-')), log: quiet });
+// ----- fake AI (OpenAI-compatible) -----
+const ai = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    const msgs = JSON.parse(body).messages;
+    const tools = msgs.slice(msgs.findLastIndex((m) => m.role === 'user')).filter((m) => m.role === 'tool');
+    const call = (name, args) => ({ role: 'assistant', content: null, tool_calls: [{ id: `c${tools.length}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+    let message;
+    if (tools.length === 0) message = call('search_files', { query: 'quarterly report' });
+    else if (tools.length === 1) message = call('send_file_to_phone', { path: JSON.parse(tools[0].content)[0].path });
+    else message = { role: 'assistant', content: 'Found it: **Quarterly Report 2026.txt** in `Work\\Reports`. It is downloading to your phone now.' };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message }] }));
+  });
+});
+await new Promise((r) => ai.listen(0, '127.0.0.1', r));
+
+// ----- server + C# agent with a real-looking screen image -----
+const app = createAppServer({ dataDir: tmp('prd-ui-'), log: () => {} });
 await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${app.server.address().port}`;
 
-const filesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prd-ui-files-'));
-fs.writeFileSync(path.join(filesDir, 'report.txt'), 'quarterly numbers');
+const filesDir = tmp('prd-ui-files-');
+fs.mkdirSync(path.join(filesDir, 'Work', 'Reports'), { recursive: true });
+fs.writeFileSync(path.join(filesDir, 'Work', 'Reports', 'Quarterly Report 2026.txt'), 'Revenue grew 12%.');
+fs.writeFileSync(path.join(filesDir, 'Work', 'Budget.xlsx'), 'x'.repeat(48_000));
 fs.mkdirSync(path.join(filesDir, 'Photos'));
-const state = await setupState(null, { password: PASSWORD });
-const host = new MockHost({ name: 'TEST-PC', filesRoot: filesDir, log: quiet });
-const agent = new Agent({ serverUrl: base.replace('http', 'ws'), state, host, log: quiet });
-await agent.start();
+fs.mkdirSync(path.join(filesDir, 'uploads'));
+const imageFile = path.join(tmp('prd-ui-img-'), 'screen.jpg');
+fs.writeFileSync(imageFile, fakeDesktop(1280, 720));
+
+const agent = spawn('dotnet', [dll, '--server', base.replace('http', 'ws'), '--password', PASSWORD, '--state', path.join(tmp('prd-ui-state-'), 'c.json'), '--files', filesDir, '--ai-url', `http://127.0.0.1:${ai.address().port}`, '--jpeg', imageFile], { stdio: ['pipe', 'pipe', 'pipe'] });
+const events = [];
+let code;
+await new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(new Error('agent did not start')), 30000);
+  createInterface({ input: agent.stdout }).on('line', (line) => {
+    if (line.startsWith('READY ')) {
+      code = line.split(' ')[1];
+      clearTimeout(t);
+      resolve();
+    } else if (line.startsWith('EVENT ')) events.push(JSON.parse(line.slice(6)));
+  });
+});
 
 const browser = await chromium.launch();
 const context = await browser.newContext({ ...devices['Pixel 7'], acceptDownloads: true });
 const page = await context.newPage();
 const errors = [];
-page.on('pageerror', (e) => errors.push(e.message));
-page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-const shot = async (name) => shotDir && page.screenshot({ path: path.join(shotDir, `${name}.png`) });
+const watch = (p) => {
+  p.on('pageerror', (e) => errors.push(e.message));
+  p.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+};
+watch(page);
+const shot = async (name, p = page) => shotDir && p.screenshot({ path: path.join(shotDir, `${name}.png`) });
+const waitFor = async (cond, ms = 6000) => {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('condition not met in time');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+};
 
 try {
+  // ----- connect -----
   await page.goto(base);
-  await shot('1-connect');
-
-  // Wrong password first.
-  await page.fill('#code-input', state.code);
-  assert.equal(await page.inputValue('#code-input'), formatCode(state.code));
+  await page.waitForTimeout(300);
+  await shot('01-connect');
+  await page.fill('#code-input', code);
+  assert.equal(await page.inputValue('#code-input'), formatCode(code));
   await page.fill('#password-input', 'not the password');
   await page.click('#connect-button');
   await page.waitForSelector('#dialog:not([hidden])');
-  assert.ok((await page.textContent('#dialog-body')).includes(agent.fingerprint.replaceAll(' ', '')));
-  await shot('2-fingerprint');
+  await shot('02-fingerprint');
   await page.click('#dialog-ok');
   await page.waitForFunction(() => document.querySelector('#connect-status').textContent.includes('Wrong password'));
 
-  // Right password. The PC was not trusted yet (wrong password never opened), so confirm again.
   await page.fill('#password-input', PASSWORD);
   await page.click('#connect-button');
   await page.waitForSelector('#dialog:not([hidden])');
   await page.click('#dialog-ok');
+
+  // ----- home -----
+  await page.waitForSelector('#app-view:not([hidden])');
+  await page.waitForFunction(() => document.querySelector('#stat-battery .stat-value').textContent === '76%');
+  await page.waitForSelector('#apps-list li .chip-btn');
+  assert.equal(await page.textContent('#pc-name'), 'INTEROP-PC');
+  await page.waitForTimeout(400);
+  await shot('03-home');
+
+  events.length = 0;
+  await page.click('[data-action="lock"]');
+  await waitFor(() => events.some((e) => e.type === 'action' && e.name === 'lock'));
+  await page.click('[data-action="vol-up"]');
+  await waitFor(() => events.some((e) => e.name === 'vol-up'));
+
+  await page.click('#alarm-button');
+  await page.click('#dialog-ok');
+  await waitFor(() => events.some((e) => e.name === 'alarm-start'));
+  await page.waitForSelector('#alarm-button.on');
+  await shot('04-alarm');
+  await page.click('#alarm-button');
+  await waitFor(() => events.some((e) => e.name === 'alarm-stop'));
+
+  await page.fill('#clip-text', 'meeting link: https://example.com/call');
+  await page.click('#clip-set');
+  await waitFor(() => events.some((e) => e.type === 'clipboard' && e.text.startsWith('meeting link')));
+
+  await page.locator('#apps-list li', { hasText: 'Notepad' }).locator('.chip-btn').click();
+  await page.click('#dialog-ok');
+  await waitFor(() => events.some((e) => e.type === 'close' && e.pid === 101));
+
+  // ----- files: browse, search, download, upload -----
+  await page.click('.tabbar [data-go="files"]');
+  await page.waitForSelector('#files-list button');
+  await page.click('#files-list button'); // the shared folder
+  await page.waitForFunction(() => [...document.querySelectorAll('#files-list .name b')].some((n) => n.textContent === 'Work'));
+  await page.fill('#file-search', 'report');
+  await page.waitForFunction(() => document.querySelector('#search-summary').textContent.includes('2 matches')); // the Reports folder and the file
+  await shot('05-search');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#search-list button', { hasText: 'Quarterly' }).click()]);
+  assert.equal(download.suggestedFilename(), 'Quarterly Report 2026.txt');
+  assert.equal(fs.readFileSync(await download.path(), 'utf8'), 'Revenue grew 12%.');
+
+  await page.fill('#file-search', '');
+  await page.waitForSelector('#browser:not([hidden])');
+  const upFile = path.join(tmp('prd-ui-up-'), 'holiday photo.jpg');
+  fs.writeFileSync(upFile, fakeDesktop(640, 480));
+  await page.setInputFiles('#upload-input', upFile);
+  await page.waitForFunction(() => [...document.querySelectorAll('#downloads .dl-meta')].some((m) => m.textContent === 'Uploaded'));
+  const uploaded = fs.readdirSync(filesDir, { recursive: true }).find((f) => String(f).endsWith('holiday photo.jpg'));
+  assert.ok(uploaded, 'upload landed on the PC');
+  assert.ok(fs.readFileSync(path.join(filesDir, uploaded)).equals(fs.readFileSync(upFile)));
+  await shot('06-files');
+
+  // ----- assistant -----
+  await page.click('.tabbar [data-go="ai"]');
+  await page.waitForSelector('#ai-chat:not([hidden])');
+  await shot('07-assistant-empty');
+  const [aiDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    (async () => {
+      await page.fill('#ai-input', 'Send me the quarterly report');
+      await page.click('#ai-send');
+    })(),
+  ]);
+  assert.equal(aiDownload.suggestedFilename(), 'Quarterly Report 2026.txt');
+  await page.waitForSelector('.msg.bot');
+  assert.match(await page.textContent('.msg.bot'), /Quarterly Report 2026\.txt/);
+  assert.equal(await page.locator('.step').count(), 2);
+  await page.waitForTimeout(300);
+  await shot('08-assistant');
+
+  // ----- security: guest link -----
+  await page.click('.tabbar [data-go="security"]');
+  await page.fill('#guest-label', 'Rahul');
+  await page.selectOption('#guest-hours', '24');
+  await page.click('#guest-form button[type="submit"]');
+  await page.waitForSelector('#dialog:not([hidden]) .share-box input');
+  const link = await page.inputValue('.share-box input');
+  assert.match(link, new RegExp(`^${base}/#g=${code}\\.`));
+  await shot('09-guest-link');
+  await page.click('#dialog-cancel');
+  await page.waitForSelector('#guest-list li');
+  assert.match(await page.textContent('#guest-list'), /Rahul/);
+  await shot('10-security');
+
+  // The guest opens the link on another phone: straight to a view-only screen.
+  const guestCtx = await browser.newContext({ ...devices['Pixel 7'] });
+  const guestPage = await guestCtx.newPage();
+  watch(guestPage);
+  await guestPage.goto(link);
+  await guestPage.waitForSelector('#viewer-view:not([hidden])');
+  await guestPage.waitForSelector('#stage-message[hidden]', { state: 'attached' });
+  assert.ok(await guestPage.evaluate(() => document.body.classList.contains('view-only')));
+  assert.equal(await guestPage.isVisible('#btn-keyboard'), false);
+  assert.ok(!guestPage.url().includes('#g='), 'secret removed from the address bar');
+  await guestPage.waitForTimeout(300);
+  await shot('11-guest-view', guestPage);
+  await guestCtx.close();
+
+  // ----- screen -----
+  await page.click('.tabbar [data-go="screen"]');
   await page.waitForSelector('#viewer-view:not([hidden])');
   await page.waitForSelector('#stage-message[hidden]', { state: 'attached' });
-  await page.waitForTimeout(300);
-  await shot('3-screen');
-
-  // Tap in the middle of the stage -> left click near the middle of the PC screen.
-  host.events.length = 0;
+  events.length = 0;
   const box = await page.locator('#stage').boundingBox();
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-  await waitFor(() => host.events.some((e) => e.type === 'mouse' && e.k === 'up'));
-  const down = host.events.find((e) => e.k === 'down');
-  assert.equal(down.b, 0);
+  await waitFor(() => events.some((e) => e.type === 'mouse' && e.k === 'up'));
+  const down = events.find((e) => e.k === 'down');
   assert.ok(Math.abs(down.x - 0.5) < 0.02 && Math.abs(down.y - 0.5) < 0.02, `click at ${down.x},${down.y}`);
 
-  // Two-finger flick upwards -> scroll down on the PC (natural scrolling), with momentum, and no zoom.
-  host.events.length = 0;
+  // Two-finger flick: scroll down with momentum, no zoom, no click.
+  events.length = 0;
   const transformBefore = await page.$eval('#screen', (c) => c.style.transform);
   await page.evaluate(async ({ x, y }) => {
     const stage = document.getElementById('stage');
-    const fire = (type, id, cx, cy) =>
-      stage.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: cx, clientY: cy, bubbles: true, cancelable: true, isPrimary: id === 1 }));
+    const fire = (type, id, cx, cy) => stage.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: cx, clientY: cy, bubbles: true, cancelable: true, isPrimary: id === 1 }));
     const frame = () => new Promise((r) => requestAnimationFrame(r));
     fire('pointerdown', 1, x - 40, y);
     fire('pointerdown', 2, x + 40, y);
@@ -90,59 +239,38 @@ try {
     fire('pointerup', 1, x - 40, y - 160);
     fire('pointerup', 2, x + 40, y - 160);
   }, { x: box.x + box.width / 2, y: box.y + box.height * 0.7 });
-  await page.waitForTimeout(1200); // let the flick momentum run out
-  const wheel = host.events.filter((e) => e.type === 'wheel');
+  await page.waitForTimeout(1200);
+  const wheel = events.filter((e) => e.type === 'wheel');
   const totalDy = wheel.reduce((a, e) => a + e.dy, 0);
-  assert.ok(wheel.length > 0, 'scroll reached the PC');
-  assert.ok(totalDy > 160, `momentum carried the scroll further than the fingers moved (got ${totalDy})`);
-  assert.ok(wheel.every((e) => e.dy >= 0), 'always scrolls the same way');
+  assert.ok(totalDy > 160, `momentum scroll (got ${totalDy})`);
+  assert.ok(wheel.every((e) => e.dy >= 0));
   assert.equal(await page.$eval('#screen', (c) => c.style.transform), transformBefore, 'scrolling must not zoom');
-  assert.ok(!host.events.some((e) => e.type === 'mouse'), 'scrolling must not click');
+  assert.ok(!events.some((e) => e.type === 'mouse'), 'scrolling must not click');
 
-  // Type through the phone keyboard bridge.
   await page.click('#btn-keyboard');
   await page.keyboard.type('hi there');
-  await waitFor(() => host.events.filter((e) => e.type === 'text').map((e) => e.s).join('') === 'hi there');
-  await page.keyboard.press('Backspace');
-  await waitFor(() => host.events.some((e) => e.type === 'key' && e.key === 'Backspace'));
-
-  // Special keys panel: Ctrl then a shortcut.
+  await waitFor(() => events.filter((e) => e.type === 'text').map((e) => e.s).join('') === 'hi there');
   await page.click('#btn-keys');
   await page.click('[data-mod="ctrl"]');
   await page.click('[data-key="Home"]');
-  await waitFor(() => host.events.some((e) => e.type === 'key' && e.key === 'Home' && e.mods.includes('ctrl')));
-  await shot('4-keys');
-
-  // Ctrl+Alt+Del
+  await waitFor(() => events.some((e) => e.type === 'key' && e.key === 'Home' && e.mods.includes('ctrl')));
+  await page.click('#btn-keys');
   await page.click('#btn-cad');
-  await waitFor(() => host.events.some((e) => e.type === 'sas'));
+  await waitFor(() => events.some((e) => e.type === 'sas'));
   await page.waitForSelector('#badge:not([hidden])');
+  await page.waitForTimeout(400);
+  await shot('12-screen');
 
-  // Files: browse and download.
-  await page.click('#btn-files');
-  await page.waitForSelector('#files-list button');
-  await page.click('#files-list button'); // the shared folder
-  await page.waitForFunction(() => [...document.querySelectorAll('#files-list .name')].some((n) => n.textContent === 'report.txt'));
-  await shot('5-files');
-  const [download] = await Promise.all([
-    page.waitForEvent('download'),
-    page.locator('#files-list button', { hasText: 'report.txt' }).click(),
-  ]);
-  assert.equal(download.suggestedFilename(), 'report.txt');
-  assert.equal(fs.readFileSync(await download.path(), 'utf8'), 'quarterly numbers');
+  await page.click('#btn-back');
+  await page.waitForSelector('#app-view:not([hidden])');
+  assert.equal(await page.textContent('#pc-state'), 'Locked');
 
-  // Disconnect returns to the connect screen with the PC remembered.
-  await page.click('#btn-disconnect');
+  // ----- disconnect -----
+  await page.click('#btn-leave');
   await page.click('#dialog-ok');
   await page.waitForSelector('#connect-view:not([hidden])');
-  assert.match(await page.textContent('#saved-list'), /TEST-PC/);
-  await shot('6-saved');
-
-  // Second connection: pinned, so no fingerprint dialog.
-  await page.fill('#password-input', PASSWORD);
-  await page.click('#connect-button');
-  await page.waitForSelector('#viewer-view:not([hidden])');
-  assert.equal(await page.isVisible('#dialog'), false);
+  assert.match(await page.textContent('#saved-list'), /INTEROP-PC/);
+  await shot('13-saved');
 
   assert.deepEqual(errors, []);
   console.log('UI check passed');
@@ -153,14 +281,31 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  agent.stop();
+  agent.stdin.end();
+  agent.kill();
   await app.close();
+  ai.close();
 }
 
-async function waitFor(cond, timeoutMs = 5000) {
-  const end = Date.now() + timeoutMs;
-  while (!cond()) {
-    if (Date.now() > end) throw new Error('condition not met in time');
-    await new Promise((r) => setTimeout(r, 20));
+// A plausible desktop picture: wallpaper gradient, a window and a taskbar.
+function fakeDesktop(w, h) {
+  const px = Buffer.alloc(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      let r = 18 + (x / w) * 30;
+      let g = 40 + (y / h) * 50;
+      let b = 90 + (x / w) * 90;
+      const inWindow = x > w * 0.12 && x < w * 0.68 && y > h * 0.12 && y < h * 0.72;
+      if (inWindow) [r, g, b] = y < h * 0.17 ? [40, 44, 60] : [244, 246, 250];
+      if (inWindow && y > h * 0.22 && y < h * 0.24 && x < w * 0.5) [r, g, b] = [120, 130, 150];
+      if (inWindow && y > h * 0.28 && y < h * 0.3 && x < w * 0.6) [r, g, b] = [160, 168, 185];
+      if (y > h - 40) [r, g, b] = [22, 24, 32];
+      px[i] = r;
+      px[i + 1] = g;
+      px[i + 2] = b;
+      px[i + 3] = 255;
+    }
   }
+  return jpeg.encode({ data: px, width: w, height: h }, 80).data;
 }

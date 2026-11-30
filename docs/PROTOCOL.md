@@ -141,3 +141,32 @@ Agents ignore message types they do not know.
 | `{"t":"fs","rid":2,"ok":false,"error":"Access denied"}` | Listing failed |
 | `{"t":"file-start","rid":3,"name":"a.pdf","size":12345}` | Download begins; chunks follow as type-3 records |
 | `{"t":"file-end","rid":3}` / `{"t":"file-error","rid":3,"error":"…"}` | Download finished / failed |
+
+### Dashboard, files, assistant, sharing (owner only)
+
+The `welcome` message also carries `role` (`owner`/`guest`), `perm` (`view`/`control`),
+`features` (what this PC app supports), `ai` (assistant available) and `alerts` (this
+phone gets alerts). The phone sends `device` (a random id) inside the auth proof.
+Guests authenticate with `{"t":"auth", …, "guest":"<id>"}` and use
+`SHA-256(secret)` instead of the password key; they may only view (and with `control`,
+use mouse and keyboard).
+
+| Phone → PC | PC → phone |
+|---|---|
+| `{"t":"stream","on":false}` pause screen updates while the screen isn't shown | |
+| `{"t":"action","rid","name"}` lock, sleep, restart, shutdown, vol-up, vol-down, mute, play-pause, next, prev, alarm-start, alarm-stop | `{"t":"result","rid","ok","error"?}` |
+| `{"t":"sysinfo","rid"}` | `{"t":"sysinfo","rid","ok","battery":{percent,charging}\|null,"cpu","memory":{used,total},"disks":[…],"uptime","user","os","volume","alarm"}` |
+| `{"t":"apps","rid"}` / `{"t":"app-close","rid","pid"}` | `{"t":"apps","rid","apps":[{pid,name,title,mem}]}` / `result` |
+| `{"t":"clip-get","rid"}` / `{"t":"clip-set","rid","text"}` | `{"t":"clip","rid","text"}` / `result` |
+| `{"t":"fs-search","rid","q"}` / `{"t":"fs-search-cancel","rid"}` | `{"t":"fs-hits","rid","items":[{n,path,d,s,m}],"done"?,"partial"?}` (streamed) |
+| `{"t":"up-start","rid","name","size","folder"?}`, then type-3 chunks (≤ 8 unacknowledged), `{"t":"up-end","rid"}` or `up-cancel` | `{"t":"up-ready","rid","path","window"}`, `{"t":"up-ack","rid"}` per chunk, `{"t":"up-done","rid","path"}` / `{"t":"up-error","rid","error"}` |
+| `{"t":"ai","rid","text"}`, `{"t":"ai-confirm","cid","ok"}`, `{"t":"ai-reset"}` | `{"t":"ai-step","rid","label"}`, `{"t":"ai-ask","rid","cid","text"}`, `{"t":"ai-reply","rid","text"}` / `{"t":"ai-error","rid","error"}`, `{"t":"file-offer","rid","name"}` then a normal download with that rid |
+| `{"t":"guest-create","rid","label","hours","perm"}`, `guest-list`, `guest-revoke` | `{"t":"guest","rid","id","secret","perm","label","expires"}`, `{"t":"guests","rid","guests":[…]}`, `result` |
+| `{"t":"alerts","rid","sub":<PushSubscription JSON>\|null}` | `result` |
+
+Guest link: `https://<server>/#g=<code>.<id>.<secret>.<first 8 hex of fingerprint>`.
+
+Security alerts: the PC sends `{"t":"notify","sub","title","body"}` on its control socket;
+the server delivers it with Web Push (VAPID) and answers `{"t":"notify-gone","endpoint"}`
+when a subscription has expired. `GET /api/push-key` returns the VAPID public key.
+

@@ -304,7 +304,7 @@ class AgentSession {
         force = true;
         await this.sendJson({ t: 'status', ...status });
       }
-      if (this.framesInFlight >= MAX_FRAMES_IN_FLIGHT) {
+      if (this.streaming === false || this.framesInFlight >= MAX_FRAMES_IN_FLIGHT) {
         this.scheduleFrame(250); // resumed sooner by the next ack
         return;
       }
@@ -323,6 +323,13 @@ class AgentSession {
 
   async handle(msg) {
     switch (msg.t) {
+      case 'stream':
+        this.streaming = !!msg.on;
+        if (this.streaming) {
+          this.framesInFlight = 0;
+          this.scheduleFrame(0, true);
+        }
+        break;
       case 'ping':
         await this.sendJson({ t: 'pong', ts: Number(msg.ts) || 0 });
         break;

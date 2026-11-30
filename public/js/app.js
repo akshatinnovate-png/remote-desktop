@@ -1,36 +1,24 @@
 import { RemoteSession } from './session.js';
 import { Viewer } from './viewer.js';
 import { KeyboardBridge } from './keyboard.js';
-import { FileBrowser } from './files.js';
+import { Files } from './files.js';
+import { Home } from './home.js';
+import { Assistant } from './assistant.js';
+import { Security } from './security.js';
 import { normalizeCode, formatCode } from './protocol.js';
+import { $, el, icon, para, dialog, toast, store, deviceId, nextRid, formatDuration } from './util.js';
 
-const $ = (id) => document.getElementById(id);
 const WS_URL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`;
 const QUALITY = {
   fast: { maxW: 1024, quality: 0.45 },
   balanced: { maxW: 1600, quality: 0.6 },
   sharp: { maxW: 2560, quality: 0.8 },
 };
+const OFFLINE_RETRY_MS = 5000;
+const OFFLINE_MAX_RETRIES = 12; // ~1 minute: covers a sleeping server waking up and the PC reconnecting
+const DEFAULT_FEATURES = ['screen', 'files']; // PC apps from before the dashboard
 
 // ---------- saved PCs (code, name, identity key; never the password) ----------
-
-const store = {
-  read(key, fallback) {
-    try {
-      const v = localStorage.getItem(key);
-      return v ? JSON.parse(v) : fallback;
-    } catch {
-      return fallback;
-    }
-  },
-  write(key, value) {
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-      /* private mode or storage full: remembering is optional */
-    }
-  },
-};
 
 const savedPcs = () => store.read('prd.pcs', []);
 const findPc = (code) => savedPcs().find((p) => p.code === code) ?? null;
@@ -43,59 +31,79 @@ function forgetPc(code) {
   store.write('prd.pcs', savedPcs().filter((p) => p.code !== code));
 }
 
-// ---------- dialog ----------
+// ---------- state ----------
 
-const DIALOG_ICONS = { shield: '#i-shield', warn: '#i-warn', plug: '#i-plug', file: '#i-file', monitor: '#i-monitor' };
+let session = null;
+let password = null; // in memory only while connected, for quick reconnects
+let guest = null; // { code, id, secret, fp } when opened from a share link
+let current = null; // { code, name, fingerprint, features, role, perm, expires }
+let screens = [];
+let currentScreen = 0;
+let tab = 'home';
+let wakeLock = null;
+let offlineRetries = 0;
+const pending = new Map(); // rid -> resolve, for request/response messages
 
-function dialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = false, icon = 'shield' }) {
+// ---------- RPC: request with a rid, resolve on the reply ----------
+
+const REPLY_TYPES = new Set(['result', 'sysinfo', 'apps', 'clip', 'guest', 'guests']);
+
+function rpc(msg, timeoutMs = 15000) {
+  const rid = nextRid();
   return new Promise((resolve) => {
-    $('dialog-icon-use').setAttribute('href', DIALOG_ICONS[icon] ?? DIALOG_ICONS.shield);
-    document.querySelector('#dialog .dialog').classList.toggle('warn', icon === 'warn');
-    $('dialog-title').textContent = title;
-    const b = $('dialog-body');
-    b.innerHTML = '';
-    b.append(...(Array.isArray(body) ? body : [body]));
-    $('dialog-ok').textContent = ok;
-    $('dialog-ok').classList.toggle('danger', danger);
-    $('dialog-cancel').textContent = cancel;
-    $('dialog-cancel').hidden = cancel === null;
-    $('dialog').hidden = false;
-    const done = (v) => {
-      $('dialog').hidden = true;
-      $('dialog-ok').onclick = $('dialog-cancel').onclick = null;
-      resolve(v);
-    };
-    $('dialog-ok').onclick = () => done(true);
-    $('dialog-cancel').onclick = () => done(false);
-    $('dialog-ok').focus();
+    if (!session) return resolve({ ok: false, error: 'Not connected.' });
+    pending.set(rid, resolve);
+    session.send({ ...msg, rid });
+    setTimeout(() => {
+      if (pending.delete(rid)) resolve({ ok: false, error: 'The PC did not answer.' });
+    }, timeoutMs);
   });
 }
 
-function para(text, className) {
-  const p = document.createElement('p');
-  p.textContent = text;
-  if (className) p.className = className;
-  return p;
+function failPending() {
+  for (const resolve of pending.values()) resolve({ ok: false, error: 'Connection lost.' });
+  pending.clear();
 }
+
+// ---------- modules ----------
+
+const send = (m) => session?.send(m);
+const viewer = new Viewer({
+  stage: $('stage'),
+  canvas: $('screen'),
+  onMouse: (k, x, y, b = 0) => send({ t: 'mouse', k, x: round(x), y: round(y), b }),
+  onWheel: (dx, dy) => send({ t: 'wheel', dx: Math.round(dx), dy: Math.round(dy) }),
+  onFirstFrame: () => {
+    $('stage-message').hidden = true;
+  },
+});
+const round = (v) => Math.round(v * 100000) / 100000;
+const keyboard = new KeyboardBridge({ textarea: $('kbd-input'), keysPanel: $('keys-panel'), send });
+const files = new Files({
+  send,
+  sendPlain: (p) => session?.sendPlain(p) ?? Promise.resolve(),
+  confirm: (text) => dialog({ title: 'Large file', body: para(text), ok: 'Download', icon: 'file' }),
+});
+const home = new Home({ rpc });
+const assistant = new Assistant({ send });
+const security = new Security({ rpc });
 
 // ---------- connect screen ----------
 
 const codeInput = $('code-input');
 const passwordInput = $('password-input');
-const statusEl = $('connect-status');
 
 function setStatus(text, kind = '') {
-  statusEl.textContent = text;
-  statusEl.className = `status ${kind}`;
+  $('connect-status').textContent = text;
+  $('connect-status').className = `status ${kind}`;
 }
 
 const STEP_ORDER = ['connecting', 'waiting', 'verifying', 'authenticating'];
 function setStep(stage) {
-  const steps = $('connect-steps');
   const idx = STEP_ORDER.indexOf(stage);
-  steps.hidden = idx < 0;
+  $('connect-steps').hidden = idx < 0;
   $('connect-form').classList.toggle('busy', idx >= 0);
-  steps.querySelectorAll('li').forEach((li, i) => {
+  $('connect-steps').querySelectorAll('li').forEach((li, i) => {
     li.classList.toggle('done', i < idx);
     li.classList.toggle('active', i === idx);
   });
@@ -119,38 +127,21 @@ function renderSaved() {
   const ul = $('saved-list');
   ul.innerHTML = '';
   for (const pc of list) {
-    const li = document.createElement('li');
-    li.className = 'glass';
-    const avatar = document.createElement('span');
-    avatar.className = 'pc-avatar';
-    avatar.innerHTML = '<svg class="ic"><use href="#i-monitor"/></svg>';
-    const pick = document.createElement('button');
+    const li = el('li');
+    const avatar = el('span', 'pc-avatar');
+    avatar.append(icon('monitor'));
+    const pick = el('button', 'pc-pick');
     pick.type = 'button';
-    pick.className = 'pc-pick';
-    const name = document.createElement('span');
-    name.className = 'pc-name';
-    name.textContent = pc.name || 'PC';
-    const code = document.createElement('span');
-    code.className = 'pc-code';
-    code.textContent = formatCode(pc.code);
-    pick.append(name, code);
+    pick.append(el('span', 'pc-name', pc.name || 'PC'), el('span', 'pc-code', formatCode(pc.code)));
     pick.addEventListener('click', () => {
       codeInput.value = formatCode(pc.code);
       passwordInput.focus();
     });
-    const remove = document.createElement('button');
+    const remove = el('button', 'chip-btn', 'Forget');
     remove.type = 'button';
-    remove.className = 'chip-btn';
-    remove.textContent = 'Forget';
     remove.setAttribute('aria-label', `Forget ${pc.name || 'PC'}`);
     remove.addEventListener('click', async () => {
-      const yes = await dialog({
-        title: 'Forget this PC?',
-        body: para(`${pc.name || 'This PC'} (${formatCode(pc.code)}) will be removed from this phone. You can add it again with its code.`),
-        ok: 'Forget',
-        danger: true,
-        icon: 'warn',
-      });
+      const yes = await dialog({ title: 'Forget this PC?', body: para(`${pc.name || 'This PC'} (${formatCode(pc.code)}) will be removed from this phone. You can add it again with its code.`), ok: 'Forget', danger: true, icon: 'warn' });
       if (yes) {
         forgetPc(pc.code);
         renderSaved();
@@ -166,111 +157,70 @@ $('connect-form').addEventListener('submit', (e) => {
   const code = normalizeCode(codeInput.value);
   if (!code) return setStatus('Enter the 9-digit code shown on your PC.', 'error');
   if (!passwordInput.value) return setStatus('Enter the password you set on your PC.', 'error');
-  startSession(code, passwordInput.value);
+  offlineRetries = 0;
+  startSession({ code, pw: passwordInput.value });
 });
 
 // ---------- session ----------
 
-let session = null;
-let password = null; // kept in memory only while connected, for quick reconnects
-let currentCode = null;
-let wakeLock = null;
-let screens = [];
-let currentScreen = 0;
-
-const viewer = new Viewer({
-  stage: $('stage'),
-  canvas: $('screen'),
-  onMouse: (k, x, y, b = 0) => session?.send({ t: 'mouse', k, x: round(x), y: round(y), b }),
-  onWheel: (dx, dy) => session?.send({ t: 'wheel', dx: Math.round(dx), dy: Math.round(dy) }),
-  onFirstFrame: () => {
-    $('stage-message').hidden = true;
-  },
-});
-const round = (v) => Math.round(v * 100000) / 100000;
-
-const keyboard = new KeyboardBridge({
-  textarea: $('kbd-input'),
-  keysPanel: $('keys-panel'),
-  send: (m) => session?.send(m),
-});
-
-const files = new FileBrowser({
-  panel: $('files-panel'),
-  list: $('files-list'),
-  pathEl: $('files-path'),
-  upButton: $('files-up'),
-  downloadsEl: $('downloads'),
-  send: (m) => session?.send(m),
-  confirm: (text) => dialog({ title: 'Large file', body: para(text), ok: 'Download', icon: 'file' }),
-});
-
-let offlineRetries = 0;
-const OFFLINE_RETRY_MS = 5000;
-const OFFLINE_MAX_RETRIES = 12; // ~1 minute: covers a sleeping server waking up and the PC reconnecting
-
-function startSession(code, pw, { retry = false } = {}) {
-  if (!retry) offlineRetries = 0;
+function startSession({ code, pw = null, guestInfo = null }) {
   const saved = findPc(code);
-  const connectButton = $('connect-button');
-  connectButton.disabled = true;
-  currentCode = code;
+  $('connect-button').disabled = true;
   password = pw;
-
-  const s = new RemoteSession({ wsUrl: WS_URL, code, password: pw, pinnedIdKey: saved?.idKey ?? null });
+  const s = new RemoteSession({
+    wsUrl: WS_URL,
+    code,
+    password: pw,
+    pinnedIdKey: saved?.idKey ?? null,
+    guest: guestInfo ? { id: guestInfo.id, secret: guestInfo.secret } : null,
+    expectFingerprint: guestInfo?.fp ?? null,
+    device: deviceId(),
+  });
   session = s;
-  if (!$('viewer-view').hidden) {
-    $('badge').hidden = false;
-    $('badge').className = 'badge';
-    $('badge').textContent = 'Reconnecting…';
-  }
-  const stageText = {
-    connecting: 'Connecting to the server…',
-    waiting: 'Waking up your PC…',
-    verifying: 'Checking the PC…',
-    authenticating: 'Checking your password…',
-  };
+  const reconnecting = !$('app-view').hidden || !$('viewer-view').hidden;
+  if (reconnecting) showBadge('Reconnecting…', '');
+
+  const stageText = { connecting: 'Connecting to the server…', waiting: 'Waking up your PC…', verifying: 'Checking the PC…', authenticating: guestInfo ? 'Opening the shared screen…' : 'Checking your password…' };
   s.addEventListener('status', (e) => {
-    setStatus(stageText[e.detail.stage] ?? '', '');
-    if ($('viewer-view').hidden) setStep(e.detail.stage);
+    setStatus(stageText[e.detail.stage] ?? '');
+    if (!reconnecting) setStep(e.detail.stage);
   });
 
   s.addEventListener('identity', async (e) => {
     const { fingerprint, name } = e.detail;
-    const fp = document.createElement('div');
-    fp.className = 'fp';
+    const fp = el('div', 'fp');
     fp.setAttribute('aria-label', `Fingerprint ${fingerprint}`);
-    for (const group of fingerprint.split(' ')) {
-      const chip = document.createElement('span');
-      chip.textContent = group;
-      fp.append(chip);
-    }
+    for (const group of fingerprint.split(' ')) fp.append(el('span', null, group));
     const ok = await dialog({
       title: `New PC: ${name}`,
-      body: [
-        para('This is the first time this phone connects to this code. To be sure it is really your PC, check that the PC app shows this fingerprint:'),
-        fp,
-        para('If it does not match, cancel.', 'muted'),
-      ],
+      body: [para('First time connecting to this code. To be sure it\'s really your PC, check that the PC app shows this fingerprint:'), fp, para('If it doesn\'t match, cancel.', 'muted')],
       ok: 'It matches',
-      icon: 'shield',
     });
     if (ok && s === session) s.trust();
     else s.close();
   });
 
   s.addEventListener('open', (e) => {
-    const { name, idKey, fingerprint } = e.detail;
-    savePc({ code, name, idKey, fingerprint });
-    screens = e.detail.screens ?? [];
+    const w = e.detail;
+    offlineRetries = 0;
+    current = { code, name: w.name, fingerprint: w.fingerprint, features: w.features ?? DEFAULT_FEATURES, role: w.role ?? 'owner', perm: w.perm ?? 'control', expires: w.expires ?? null };
+    if (current.role === 'owner') savePc({ code, name: w.name, idKey: w.idKey, fingerprint: w.fingerprint });
+    screens = w.screens ?? [];
     currentScreen = Math.max(0, screens.findIndex((sc) => sc.primary));
     passwordInput.value = '';
-    connectButton.disabled = false;
+    $('connect-button').disabled = false;
     setStatus('');
     setStep(null);
-    showViewer(name, fingerprint);
-    updateBadge(e.detail.status);
-    sendView();
+    stats.rtt = null;
+    if (reconnecting) {
+      hideBadge();
+      updateStatus(w.status);
+      sendView();
+      send({ t: 'stream', on: !$('viewer-view').hidden });
+      if (tab === 'home' && !$('app-view').hidden) home.onShow();
+      return;
+    }
+    enterApp(w);
   });
 
   s.addEventListener('frame', async (e) => {
@@ -291,35 +241,38 @@ function startSession(code, pw, { retry = false } = {}) {
       stats.rtt = stats.rtt == null ? rtt : stats.rtt * 0.6 + rtt * 0.4;
       return;
     }
-    if (m.t === 'status') updateBadge(m);
-    else files.handleMessage(m);
+    if (m.t === 'status') return updateStatus(m);
+    if (files.handleMessage(m) || assistant.handleMessage(m)) return;
+    if (m.rid != null && pending.has(m.rid) && REPLY_TYPES.has(m.t)) {
+      pending.get(m.rid)(m);
+      pending.delete(m.rid);
+    }
   });
   s.addEventListener('filechunk', (e) => files.handleChunk(e.detail));
 
   s.addEventListener('close', async (e) => {
     if (s !== session) return;
-    connectButton.disabled = false;
+    $('connect-button').disabled = false;
     setStep(null);
+    failPending();
     files.abortAll();
+    assistant.abort();
     const { reason, message } = e.detail;
     if (reason === 'closed') return;
-    if (!$('viewer-view').hidden) {
+
+    if (!$('app-view').hidden || !$('viewer-view').hidden) {
       // Lost an open connection: offer to reconnect.
-      const again = await dialog({ title: 'Disconnected', body: para(message), ok: 'Reconnect', cancel: 'Close', icon: 'plug' });
-      if (again && password && s === session) {
-        startSession(code, password);
-      } else if (s === session) {
-        endSession();
-      }
+      hideBadge();
+      const canRetry = guestInfo || password;
+      const again = await dialog({ title: 'Disconnected', body: para(message), ok: canRetry ? 'Reconnect' : 'OK', cancel: canRetry ? 'Leave' : null, icon: 'plug' });
+      if (again && canRetry && s === session) startSession({ code, pw: password, guestInfo });
+      else if (s === session) leave();
       return;
     }
     if (reason === 'identity-changed') {
       const forget = await dialog({
         title: 'PC identity changed',
-        body: [
-          para(message),
-          para('If you reinstalled the PC app or reset it, choose "Forget" and connect again, then check the new fingerprint against the PC app.'),
-        ],
+        body: [para(message), para('If you reinstalled the PC app or reset it, choose "Forget" and connect again, then check the new fingerprint against the PC app.')],
         ok: 'Forget old PC',
         cancel: 'Keep blocked',
         danger: true,
@@ -332,11 +285,11 @@ function startSession(code, pw, { retry = false } = {}) {
       } else setStatus(message, 'error');
       return;
     }
-    if (reason === 'offline' && offlineRetries < OFFLINE_MAX_RETRIES && password) {
+    if (reason === 'offline' && offlineRetries < OFFLINE_MAX_RETRIES && (password || guestInfo)) {
       offlineRetries++;
       setStatus(`Waiting for your PC to come online… (${offlineRetries}/${OFFLINE_MAX_RETRIES})`);
       setTimeout(() => {
-        if (s === session && password) startSession(code, password, { retry: true });
+        if (s === session) startSession({ code, pw: password, guestInfo });
       }, OFFLINE_RETRY_MS);
       return;
     }
@@ -347,63 +300,151 @@ function startSession(code, pw, { retry = false } = {}) {
   s.connect();
 }
 
-function endSession() {
-  const s = session;
-  session = null;
-  password = null;
-  s?.close();
-  keyboard.hide();
-  closePanels();
-  viewer.reset();
-  releaseWakeLock();
-  $('viewer-view').hidden = true;
-  $('connect-view').hidden = false;
-  document.body.classList.remove('viewing');
-  document.title = 'Remote Desktop';
-  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-  renderSaved();
-}
-
-function showViewer(name, fingerprint) {
+function enterApp(w) {
+  document.body.classList.add('in-app');
   $('connect-view').hidden = true;
-  $('viewer-view').hidden = false;
-  document.body.classList.add('viewing');
-  $('hud-name').textContent = name;
-  stats.rtt = null;
-  if (!viewer.hasFrame) $('stage-message').hidden = false;
-  $('stage-message').textContent = 'Waiting for the screen…';
-  document.title = `${name} · Remote Desktop`;
-  $('pc-info').textContent = `${name} · code ${formatCode(currentCode)} · fingerprint ${fingerprint}`;
+  document.title = `${w.name} · Remote Desktop`;
+  $('pc-name').textContent = w.name;
+  $('hud-name').textContent = w.name;
+  updateStatus(w.status);
   const sel = $('screen-select');
   sel.innerHTML = '';
   screens.forEach((sc, i) => {
-    const o = document.createElement('option');
+    const o = el('option', null, `${sc.name || `Monitor ${i + 1}`} (${sc.w}×${sc.h})${sc.primary ? ' · main' : ''}`);
     o.value = String(i);
-    o.textContent = `${sc.name || `Monitor ${i + 1}`} (${sc.w}×${sc.h})${sc.primary ? ' · main' : ''}`;
     sel.append(o);
   });
   sel.value = String(currentScreen);
   $('screen-select-wrap').hidden = screens.length < 2;
+  sendView();
   requestWakeLock();
+
+  if (current.role === 'guest') {
+    // Guests only get the screen.
+    document.body.classList.add('guest');
+    document.body.classList.toggle('view-only', current.perm !== 'control');
+    $('btn-back').querySelector('span').textContent = 'Leave';
+    showScreen();
+    const left = current.expires ? ` · ${formatDuration((current.expires - Date.now()) / 1000)} left` : '';
+    toast(`${current.perm === 'control' ? 'You can see and control' : 'You can see'} this PC${left}`);
+    return;
+  }
+
+  const f = current.features;
+  home.setFeatures(f);
+  files.setFeatures(f);
+  assistant.setAvailable(!!w.ai);
+  security.setPc({ code: current.code, fingerprint: current.fingerprint, features: f, alerts: w.alerts });
+  if (f.includes('actions')) {
+    showTab('home');
+  } else {
+    // An older PC app only streams the screen: open it straight away.
+    showTab('files', false);
+    showScreen();
+  }
+}
+
+function leave() {
+  const s = session;
+  session = null;
+  current = null;
+  password = null;
+  s?.close();
+  failPending();
+  keyboard.hide();
+  closePanels();
+  home.reset();
+  files.reset();
+  assistant.reset();
+  viewer.reset();
+  releaseWakeLock();
+  hideBadge();
+  document.body.classList.remove('in-app', 'viewing', 'guest', 'view-only');
+  $('btn-back').querySelector('span').textContent = 'Back';
+  $('viewer-view').hidden = true;
+  $('app-view').hidden = true;
+  $('connect-view').hidden = false;
+  document.title = 'Remote Desktop';
+  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  guest = null;
+  renderSaved();
+}
+
+async function confirmLeave() {
+  const yes = await dialog({ title: 'Disconnect?', body: para(`Disconnect from ${current?.name ?? 'your PC'}.`), ok: 'Disconnect', danger: true, icon: 'plug' });
+  if (yes) leave();
+}
+
+// ---------- tabs ----------
+
+function showTab(name, show = true) {
+  tab = name;
+  document.querySelectorAll('.tab').forEach((t) => (t.hidden = t.dataset.tab !== name));
+  document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.go === name));
+  if (!show) return;
+  $('viewer-view').hidden = true;
+  $('app-view').hidden = false;
+  document.body.classList.remove('viewing');
+  send({ t: 'stream', on: false }); // don't use data on a screen nobody is looking at
+  window.scrollTo(0, 0);
+  if (name === 'home') home.onShow();
+  else home.stop();
+  if (name === 'files') files.onShow();
+  if (name === 'security') security.onShow();
+}
+
+function showScreen() {
+  home.stop();
+  $('app-view').hidden = true;
+  $('viewer-view').hidden = false;
+  document.body.classList.add('viewing');
+  if (!viewer.hasFrame) $('stage-message').hidden = false;
+  send({ t: 'stream', on: true });
+  requestWakeLock();
+}
+
+document.querySelectorAll('.tabbar button').forEach((b) =>
+  b.addEventListener('click', () => (b.dataset.go === 'screen' ? showScreen() : showTab(b.dataset.go))),
+);
+$('btn-leave').addEventListener('click', confirmLeave);
+$('btn-disconnect').addEventListener('click', confirmLeave);
+$('btn-back').addEventListener('click', () => {
+  keyboard.hide();
+  closePanels();
+  if (current?.role === 'guest') confirmLeave();
+  else showTab(tab);
+});
+
+// ---------- status ----------
+
+function updateStatus(status) {
+  const text = { locked: 'PC is locked · type your PIN or password', secure: 'Windows security screen', login: 'Windows sign-in screen' }[status?.desktop];
+  if (text) showBadge(text, 'warn');
+  else if ($('badge').textContent !== 'Reconnecting…') hideBadge();
+  $('pc-state').textContent = { locked: 'Locked', secure: 'Security screen', login: 'Signed out' }[status?.desktop] ?? 'Online';
+  $('pc-state-dot').className = `state-dot ${status?.desktop && status.desktop !== 'normal' ? 'warn' : ''}`;
+}
+
+function showBadge(text, kind) {
+  $('badge').hidden = false;
+  $('badge').className = `badge glass ${kind}`;
+  $('badge').textContent = text;
+}
+
+function hideBadge() {
+  $('badge').hidden = true;
+  $('badge').textContent = '';
 }
 
 function sendView() {
   const q = QUALITY[$('quality-select').value] ?? QUALITY.balanced;
-  session?.send({ t: 'view', screen: currentScreen, maxW: q.maxW, quality: q.quality });
+  send({ t: 'view', screen: currentScreen, maxW: q.maxW, quality: q.quality });
 }
 
-function updateBadge(status) {
-  const badge = $('badge');
-  const text = { locked: 'PC is locked · type your PIN or password', secure: 'Windows security screen', login: 'Windows sign-in screen' }[status?.desktop];
-  badge.hidden = !text;
-  badge.textContent = text ?? '';
-  badge.className = 'badge warn';
-}
+// ---------- viewer toolbar ----------
 
-// ---------- toolbar ----------
-
-const panels = { keys: $('keys-panel'), files: $('files-panel'), settings: $('settings-panel') };
-const panelButtons = { keys: $('btn-keys'), files: $('btn-files'), settings: $('btn-settings') };
+const panels = { keys: $('keys-panel'), settings: $('settings-panel') };
+const panelButtons = { keys: $('btn-keys'), settings: $('btn-settings') };
 
 function closePanels() {
   for (const [k, p] of Object.entries(panels)) {
@@ -418,16 +459,11 @@ function togglePanel(name) {
   if (opening) {
     panels[name].hidden = false;
     panelButtons[name].classList.add('active');
-    if (name === 'files' && !files.entries) files.showDrives();
   }
 }
 
 $('btn-keys').addEventListener('click', () => togglePanel('keys'));
-$('btn-files').addEventListener('click', () => togglePanel('files'));
 $('btn-settings').addEventListener('click', () => togglePanel('settings'));
-$('files-close').addEventListener('click', closePanels);
-
-// Keyboard toggle: pointerdown+preventDefault keeps focus logic predictable on iOS.
 $('btn-keyboard').addEventListener('pointerdown', (e) => e.preventDefault());
 $('btn-keyboard').addEventListener('click', () => {
   if (keyboard.open) keyboard.hide();
@@ -435,14 +471,7 @@ $('btn-keyboard').addEventListener('click', () => {
   $('btn-keyboard').classList.toggle('active', keyboard.open);
 });
 $('kbd-input').addEventListener('blur', () => $('btn-keyboard').classList.remove('active'));
-
-$('btn-cad').addEventListener('click', () => session?.send({ t: 'sas' }));
-
-$('btn-disconnect').addEventListener('click', async () => {
-  const yes = await dialog({ title: 'End session?', body: para('Disconnect from your PC.'), ok: 'Disconnect', danger: true, icon: 'plug' });
-  if (yes) endSession();
-});
-
+$('btn-cad').addEventListener('click', () => send({ t: 'sas' }));
 $('quality-select').addEventListener('change', sendView);
 $('screen-select').addEventListener('change', (e) => {
   currentScreen = Number(e.target.value);
@@ -453,43 +482,28 @@ $('fit-button').addEventListener('click', () => {
   closePanels();
 });
 $('fullscreen-button').addEventListener('click', () => {
-  const el = document.documentElement;
+  const root = document.documentElement;
   if (document.fullscreenElement) document.exitFullscreen?.();
-  else (el.requestFullscreen ?? el.webkitRequestFullscreen)?.call(el)?.catch?.(() => {});
+  else (root.requestFullscreen ?? root.webkitRequestFullscreen)?.call(root)?.catch?.(() => {});
 });
 $('fullscreen-button').hidden = !(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
 
-// ---------- keep the phone screen on while connected ----------
-
-async function requestWakeLock() {
-  try {
-    wakeLock = await navigator.wakeLock?.request('screen');
-  } catch {
-    wakeLock = null;
-  }
-}
-function releaseWakeLock() {
-  wakeLock?.release?.().catch(() => {});
-  wakeLock = null;
-}
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && session && !$('viewer-view').hidden) requestWakeLock();
-});
-
-// ---------- live stats (frames per second, data rate) ----------
+// ---------- live stats: delay, frames per second, data rate ----------
 
 const stats = { frames: 0, bytes: 0, last: 0, rtt: null, tick: 0 };
 setInterval(() => {
-  if ($('viewer-view').hidden) return;
-  // Round trip phone -> server -> PC -> server -> phone, measured every 2 seconds.
-  if (stats.tick++ % 2 === 0) session?.send({ t: 'ping', ts: performance.now() });
-  $('hud-ping').textContent = stats.rtt == null ? '– ms' : `${Math.round(stats.rtt)} ms`;
+  if (!session || !current) return;
+  if (stats.tick++ % 2 === 0) send({ t: 'ping', ts: performance.now() });
+  const ping = stats.rtt == null ? '' : `${Math.round(stats.rtt)} ms`;
+  $('pc-ping').textContent = ping;
+  $('hud-ping').textContent = ping || '– ms';
   $('hud-ping').className = `hud-stat ${stats.rtt > 250 ? 'bad' : stats.rtt > 120 ? 'meh' : 'good'}`;
-  $('hud-fps').textContent = `${stats.frames} fps`;
-  const kb = stats.bytes / 1024;
-  $('hud-rate').textContent = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB/s` : `${Math.round(kb)} KB/s`;
-  // "stale" = nothing new for a while; normal when the PC screen is not changing.
-  $('hud').classList.toggle('stale', performance.now() - stats.last > 5000);
+  if (!$('viewer-view').hidden) {
+    $('hud-fps').textContent = `${stats.frames} fps`;
+    const kb = stats.bytes / 1024;
+    $('hud-rate').textContent = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB/s` : `${Math.round(kb)} KB/s`;
+    $('hud').classList.toggle('stale', performance.now() - stats.last > 5000);
+  }
   stats.frames = 0;
   stats.bytes = 0;
 }, 1000);
@@ -506,9 +520,7 @@ $('stage').addEventListener('pointerdown', (e) => {
   const onMove = (m) => {
     if (m.pointerId === id && Math.hypot(m.clientX - start.x, m.clientY - start.y) > 10) moved = true;
   };
-  const timer = setTimeout(() => {
-    if (!moved) spawnRipple(start.x, start.y, 'hold');
-  }, 450);
+  const timer = setTimeout(() => !moved && spawnRipple(start.x, start.y, 'hold'), 450);
   const done = (u) => {
     if (u.pointerId !== id) return;
     clearTimeout(timer);
@@ -523,12 +535,39 @@ $('stage').addEventListener('pointerdown', (e) => {
 
 function spawnRipple(clientX, clientY, kind) {
   const r = fx.getBoundingClientRect();
-  const el = document.createElement('span');
-  el.className = `ripple ${kind}`;
-  el.style.left = `${clientX - r.left}px`;
-  el.style.top = `${clientY - r.top}px`;
-  el.addEventListener('animationend', () => el.remove());
-  fx.append(el);
+  const dot = el('span', `ripple ${kind}`);
+  dot.style.left = `${clientX - r.left}px`;
+  dot.style.top = `${clientY - r.top}px`;
+  dot.addEventListener('animationend', () => dot.remove());
+  fx.append(dot);
+}
+
+// ---------- keep the phone screen on while connected ----------
+
+async function requestWakeLock() {
+  try {
+    wakeLock = await navigator.wakeLock?.request('screen');
+  } catch {
+    wakeLock = null;
+  }
+}
+function releaseWakeLock() {
+  wakeLock?.release?.().catch(() => {});
+  wakeLock = null;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && session && current) requestWakeLock();
+});
+
+// ---------- guest links: #g=<code>.<id>.<secret>.<fingerprint start> ----------
+
+function startFromLink() {
+  const m = location.hash.match(/^#g=(\d{9})\.([\w-]+)\.([\w-]+)\.([0-9A-Fa-f]{8})$/);
+  if (!m) return;
+  guest = { code: m[1], id: m[2], secret: m[3], fp: m[4] };
+  history.replaceState(null, '', location.pathname); // keep the secret out of the address bar
+  setStatus('Opening a shared screen…');
+  startSession({ code: guest.code, guestInfo: guest });
 }
 
 // ---------- start ----------
@@ -536,3 +575,4 @@ function spawnRipple(clientX, clientY, kind) {
 renderSaved();
 const last = savedPcs()[0];
 if (last) codeInput.value = formatCode(last.code);
+startFromLink();

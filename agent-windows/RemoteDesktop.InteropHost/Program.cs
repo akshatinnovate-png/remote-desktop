@@ -20,7 +20,7 @@ if (opts.TryGetValue("ai-url", out var aiUrl))
 }
 cfg.Save(opts["state"]);
 
-var host = new FakeHost(opts["files"]);
+var host = new FakeHost(opts["files"], opts.TryGetValue("jpeg", out var jpegPath) ? File.ReadAllBytes(jpegPath) : null);
 var ready = false;
 var agent = new AgentClient(cfg, host, new FileService(opts["files"]), Path.GetDirectoryName(Path.GetFullPath(opts["state"]))!, s =>
 {
@@ -68,11 +68,12 @@ static class SelfTest
     }
 }
 
-sealed class FakeHost(string filesRoot) : IAgentHost
+sealed class FakeHost(string filesRoot, byte[]? image) : IAgentHost
 {
     string _clipboard = "";
     // Smallest useful stand-in for a JPEG: SOI ... EOI markers.
-    static readonly byte[] Jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0xFF, 0xD9];
+    // A real picture when given (--jpeg, for browser tests), else just the JPEG start/end markers.
+    byte[] Jpeg => image ?? [0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0xFF, 0xD9];
     int _changes = 1;
     string _desktop = "normal";
 

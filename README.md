@@ -36,6 +36,16 @@ The PC must be switched on and connected to the internet.
 
 Full details: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
+## What you can do from the phone
+
+| Tab | Features |
+|---|---|
+| **Home** | Live battery, CPU, memory and storage · lock, sleep, restart, shut down · volume and media keys · **Find my laptop** alarm (full volume, unmuted, can't be turned down for 3 minutes) · shared clipboard · open apps, with a Close button |
+| **Screen** | See and control the PC, including the lock screen and sign-in screen |
+| **Files** | Search the whole PC by name in seconds · browse and download · upload from the phone |
+| **Assistant** | Ask in plain words ("send me my latest resume", "what's using my battery?"). Runs on the PC with Groq (`openai/gpt-oss-120b`); asks before anything risky |
+| **Security** | Phone notifications when someone connects or types a wrong password · time-limited guest links (view only, or view and control) you can turn off any time |
+
 ## Phone controls
 
 | Gesture | Action |
@@ -92,6 +102,16 @@ JavaScript. Build that first with
 (otherwise those tests are skipped).
 
 `test:ui` drives the phone page in a headless Chromium and needs Playwright installed.
+
+## AI assistant
+
+1. Create a free API key at [console.groq.com](https://console.groq.com) → **API Keys**.
+2. Paste it in the Windows app under **AI assistant** and click **Save**.
+
+The PC talks to Groq directly; requests never pass through the connection server. The
+assistant can only use a fixed set of tools (search/list/read files, send a file to the
+phone, status, apps, power, media, alarm, clipboard). Closing apps, sleep, restart and
+shut down always ask for confirmation on the phone.
 
 ## Windows app
 
@@ -150,6 +170,7 @@ support works. Settings (environment variables):
 | `PORT` | `8080` | Port to listen on |
 | `DATA_DIR` | `./data` | Where the code registry is saved. Use persistent storage |
 | `TRUST_PROXY` | off | Set to `1` behind a proxy/load balancer so rate limits see real IPs |
+| `VAPID_SEED` | none | Any long random text. Keeps security alerts working after the server restarts (on Render: add it and click **Generate**) |
 
 A `Dockerfile` is included.
 
