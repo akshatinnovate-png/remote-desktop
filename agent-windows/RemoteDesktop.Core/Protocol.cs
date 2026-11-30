@@ -16,6 +16,11 @@ public static class Protocol
     public const byte MsgJson = 1;
     public const byte MsgFrame = 2;
     public const byte MsgFileChunk = 3;
+    // Media: channel u8, seq u32, flags u8, then the payload (a camera JPEG or an H.264 access unit).
+    public const byte MsgMedia = 5;
+    public const byte MediaCamera = 1;
+    public const byte MediaVideo = 2;
+    public const byte MediaKey = 1; // flags: an H.264 key frame (decoding can start here)
     public const byte MsgFrameRects = 4;
 
     public const byte DirPhone = 1;
@@ -159,6 +164,17 @@ public static class Protocol
             r.Jpeg.CopyTo(s[(off + 12)..]);
             off += 12 + r.Jpeg.Length;
         }
+        return buf;
+    }
+
+    public static byte[] EncodeMedia(byte channel, uint seq, byte flags, ReadOnlySpan<byte> payload)
+    {
+        var buf = new byte[7 + payload.Length];
+        buf[0] = MsgMedia;
+        buf[1] = channel;
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(2), seq);
+        buf[6] = flags;
+        payload.CopyTo(buf.AsSpan(7));
         return buf;
     }
 

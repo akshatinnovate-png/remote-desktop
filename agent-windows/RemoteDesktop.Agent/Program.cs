@@ -84,6 +84,14 @@ static class Program
 
         using var host = new WindowsHost(viaService ? AgentService.RequestSas : TrySasDirect);
         var client = new AgentClient(config, host, new FileService(), AppPaths.DataDir, StatusInfo.Write);
+        using var features = new Features.WindowsFeatures(host, AppPaths.DataDir) { Client = client };
+        using var phones = new Features.PhoneHub(features, config);
+        features.Phones = phones;
+        host.Features = features;
+        client.Activity = features.Activity.Add;
+        client.NativeAlert = (title, body, photo, about) => _ = phones.AlertAsync(title, body, photo, about);
+        features.Start();
+        phones.Start();
         Log.Write($"[agent] starting. Code {Protocol.FormatCode(config.Code)}, fingerprint {client.Fingerprint}, server {client.WsUrl}");
         if (!viaService)
         {

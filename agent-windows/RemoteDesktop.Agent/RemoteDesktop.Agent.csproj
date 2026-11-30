@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -23,6 +24,8 @@
   <ItemGroup>
     <!-- Windows Forms referenced directly (instead of UseWindowsForms) so the app also builds with SDKs that lack the WindowsDesktop targets. -->
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+    <!-- UI Automation (agent mode reads and operates other apps). -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <Using Include="System.Windows.Forms" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
   </ItemGroup>

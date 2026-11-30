@@ -33,6 +33,9 @@ sealed partial class WindowsHost : IAgentHost, IDisposable
 
     public string Name => Environment.MachineName;
 
+    // Terminal, camera, agent mode and the other extras (set up by Program).
+    public IFeatureHost? Features { get; set; }
+
     // ---------- screens ----------
 
     List<Monitor> Monitors()
@@ -113,6 +116,62 @@ sealed partial class WindowsHost : IAgentHost, IDisposable
         _desk.Invoke(() => Capture(screen, maxW, quality, force));
 
     public int FrameDelayMs(bool lastChanged) => lastChanged ? 30 : 120;
+
+    // Game mode: the whole (scaled) screen as BGRA pixels, width a multiple of 16 and height even.
+    Bitmap? _gFull;
+    Bitmap? _gScaled;
+
+    public Task<(byte[] Px, int W, int H)?> CaptureRawAsync(int screen, int maxW, byte[]? reuse) => _desk.Invoke<(byte[], int, int)?>(() =>
+    {
+        var r = MonitorRect(screen);
+        int w = r.Width, h = r.Height;
+        if (w <= 16 || h <= 16) return null;
+        if (_gFull is null || _gFull.Width != w || _gFull.Height != h)
+        {
+            _gFull?.Dispose();
+            _gFull = new Bitmap(w, h, PixelFormat.Format32bppRgb);
+        }
+        using (var g = Graphics.FromImage(_gFull))
+        {
+            var dst = g.GetHdc();
+            var src = Native.GetDC(IntPtr.Zero);
+            try
+            {
+                Native.BitBlt(dst, 0, 0, w, h, src, r.Left, r.Top, Native.SRCCOPY | Native.CAPTUREBLT);
+                DrawCursor(dst, r);
+            }
+            finally
+            {
+                Native.ReleaseDC(IntPtr.Zero, src);
+                g.ReleaseHdc(dst);
+            }
+        }
+        var sw = Math.Min(w, Math.Max(320, maxW)) / 16 * 16;
+        var sh = Math.Max(2, (int)Math.Round(h * (double)sw / w) / 2 * 2);
+        if (_gScaled is null || _gScaled.Width != sw || _gScaled.Height != sh)
+        {
+            _gScaled?.Dispose();
+            _gScaled = new Bitmap(sw, sh, PixelFormat.Format32bppRgb);
+        }
+        using (var g = Graphics.FromImage(_gScaled))
+        {
+            g.InterpolationMode = InterpolationMode.Bilinear;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImage(_gFull, new Rectangle(0, 0, sw, sh));
+        }
+        var px = reuse is not null && reuse.Length == sw * sh * 4 ? reuse : new byte[sw * sh * 4];
+        var data = _gScaled.LockBits(new Rectangle(0, 0, sw, sh), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        try
+        {
+            for (int y = 0; y < sh; y++) Marshal.Copy(data.Scan0 + y * data.Stride, px, y * sw * 4, sw * 4);
+        }
+        finally
+        {
+            _gScaled.UnlockBits(data);
+        }
+        return (px, sw, sh);
+    });
 
     CapturedFrame? Capture(int screen, int maxW, double quality, bool force)
     {
@@ -351,6 +410,34 @@ sealed partial class WindowsHost : IAgentHost, IDisposable
         if (mods.Contains("win")) modVks.Add((VK_LWIN, true));
         Send(Chord(modVks, vk, ext));
     });
+
+    // Holds or releases one key (game controls). Keys held when a session ends are released by ReleaseHeld.
+    readonly HashSet<(ushort, bool)> _held = [];
+
+    public void KeyState(string key, bool down) => _desk.Post(() =>
+    {
+        ushort vk;
+        bool ext;
+        if (key is "ctrl" or "alt" or "shift" or "win")
+            (vk, ext) = key switch { "ctrl" => (VK_CONTROL, false), "alt" => (VK_MENU, false), "shift" => (VK_SHIFT, false), _ => (VK_LWIN, true) };
+        else if (NamedKeys.TryGetValue(key, out var named))
+            (vk, ext) = named;
+        else if (key.Length == 1 && Native.VkKeyScanEx(key[0], KeyboardLayout()) is var scan && scan != -1)
+            (vk, ext) = ((ushort)(scan & 0xFF), false);
+        else
+            return;
+        if (down ? !_held.Add((vk, ext)) : !_held.Remove((vk, ext))) return;
+        Send([VkInput(vk, ext, !down)]);
+    });
+
+    public void ReleaseHeld() => _desk.Post(() =>
+    {
+        foreach (var (vk, ext) in _held) Send([VkInput(vk, ext, true)]);
+        _held.Clear();
+    });
+
+    // Runs on the thread that is attached to the on-screen desktop (needed for windows, input and UI Automation).
+    public Task<T> OnDesktop<T>(Func<T> fn) => _desk.Invoke(fn);
 
     public void Text(string text) => _desk.Post(() =>
     {

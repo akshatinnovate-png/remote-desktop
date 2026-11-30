@@ -58,6 +58,56 @@ public sealed class PhoneLink : IAsyncDisposable
 
     PhoneLink(AgentConfig config) => _config = config;
 
+    // ---------- events from phones (notifications, photo backup) ----------
+
+    static readonly byte[] LabelEventSig = Encoding.ASCII.GetBytes("prd-event-sig-v1");
+    readonly HashSet<string> _seenEvents = [];
+
+    // Paired phones whose events are accepted (others are ignored).
+    public Func<string, PairedPhone?>? FindPhone { get; set; }
+
+    // A verified, decrypted event from a paired phone (read-loop thread).
+    public event Action<PairedPhone, JsonObject>? PhoneEvent;
+
+    // Finishes when the connection to the server ends.
+    public Task Completion => _loop ?? Task.CompletedTask;
+
+    // Ask the server to pass this phone's events to this connection.
+    public Task SubscribeAsync(string device) => SendAsync(new JsonObject { ["t"] = "subscribe", ["device"] = device }, _cts.Token);
+
+    void OnEvent(JsonObject msg)
+    {
+        if (FindPhone?.Invoke((string?)msg["device"] ?? "") is not { } phone) return;
+        try
+        {
+            var blob = Convert.FromBase64String((string?)msg["blob"] ?? "");
+            var sig = Convert.FromBase64String((string?)msg["sig"] ?? "");
+            // Signed by the phone's own key: the server can't make these up.
+            if (!Protocol.Verify(Convert.FromBase64String(phone.SignPub), sig, Protocol.Concat(LabelEventSig, blob))) return;
+            var ephRaw = blob[..65];
+            using var box = _config.LoadPhoneBoxKey();
+            using var eph = ECDiffieHellman.Create(Protocol.ImportRawPublic(ephRaw));
+            var shared = box.DeriveRawSecretAgreement(eph.PublicKey);
+            var key = HKDF.DeriveKey(HashAlgorithmName.SHA256, shared, 32, ephRaw, Encoding.ASCII.GetBytes("prd-event-v1"));
+            CryptographicOperations.ZeroMemory(shared);
+            var ev = JsonNode.Parse(Open(key, blob[65..])) as JsonObject;
+            if (ev is null) return;
+            var ts = (long?)ev["ts"] ?? 0;
+            var nonce = (string?)ev["nonce"] ?? "";
+            if (Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ts) > 10 * 60 * 1000 || nonce.Length == 0) return;
+            lock (_seenEvents)
+            {
+                if (!_seenEvents.Add(nonce)) return;
+                if (_seenEvents.Count > 2000) _seenEvents.Clear();
+            }
+            PhoneEvent?.Invoke(phone, ev);
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException or ArgumentException or System.Text.Json.JsonException or IndexOutOfRangeException)
+        {
+            Log.Write($"[phone] unreadable event: {ex.Message}");
+        }
+    }
+
     public static async Task<PhoneLink> ConnectAsync(AgentConfig config, CancellationToken ct = default)
     {
         var link = new PhoneLink(config);
@@ -111,6 +161,10 @@ public sealed class PhoneLink : IAsyncDisposable
                 if ((string?)msg["t"] == "frame")
                 {
                     OnFrame(msg);
+                }
+                else if ((string?)msg["t"] == "event")
+                {
+                    OnEvent(msg);
                 }
                 else if ((int?)msg["req"] is { } req && _pending.TryRemove(req, out var tcs))
                 {

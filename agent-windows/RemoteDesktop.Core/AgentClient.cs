@@ -34,7 +34,7 @@ public sealed class AgentClient
     public string WsUrl { get; }
     public GuestStore Guests { get; }
     public PushStore Push { get; }
-    internal HttpClient Http { get; } = new() { Timeout = TimeSpan.FromSeconds(90) };
+    public HttpClient Http { get; } = new() { Timeout = TimeSpan.FromSeconds(90) };
 
     // dataDir holds guests.json and alerts.json next to the config.
     public AgentClient(AgentConfig config, IAgentHost host, FileService files, string dataDir, Action<AgentStatus>? onStatus = null)
@@ -183,14 +183,29 @@ public sealed class AgentClient
         }
     }
 
+    // Also delivers alerts some other way (the Windows app: straight to the paired phone app).
+    // Arguments: title, body, photo (or null), the device the alert is about (or null).
+    public Action<string, string, byte[]?, string?>? NativeAlert { get; set; }
+
+    // Records what happened (the Windows app keeps an activity log): kind, text.
+    public Action<string, string>? Activity { get; set; }
+
     // Security alert to every phone that asked for them (except the one this is about).
-    internal async Task NotifyAsync(string title, string body, string? exceptDevice = null)
+    public async Task NotifyAsync(string title, string body, string? exceptDevice = null, byte[]? photo = null)
     {
         lock (_recentAlerts)
         {
             while (_recentAlerts.Count > 0 && DateTime.UtcNow - _recentAlerts.Peek() > TimeSpan.FromHours(1)) _recentAlerts.Dequeue();
             if (_recentAlerts.Count >= 30) return; // don't flood the phone during an attack
             _recentAlerts.Enqueue(DateTime.UtcNow);
+        }
+        try
+        {
+            NativeAlert?.Invoke(title, body, photo, exceptDevice);
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"[alert] {ex.Message}");
         }
         var ws = _control;
         if (ws is null || ws.State != WebSocketState.Open) return;

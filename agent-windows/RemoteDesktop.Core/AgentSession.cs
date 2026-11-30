@@ -8,7 +8,7 @@ namespace RemoteDesktop.Core;
 // One phone connection: handshake, then screen frames out and requests in.
 // Owners can do everything; guests (from a share link) only see the screen and,
 // with "control" permission, use mouse and keyboard.
-sealed class AgentSession : IAsyncDisposable, IAssistantUi
+sealed class AgentSession : IAsyncDisposable, IAssistantUi, ISessionSink
 {
     const int MaxFramesInFlight = 3;
     const int FileChunk = 256 * 1024;
@@ -66,6 +66,17 @@ sealed class AgentSession : IAsyncDisposable, IAssistantUi
         _host = agent.Host;
         _ip = ip;
     }
+
+    readonly string _id = Convert.ToHexString(RandomNumberGenerator.GetBytes(6));
+
+    // ---------- ISessionSink (for features) ----------
+
+    string ISessionSink.Id => _id;
+    CancellationToken ISessionSink.Closed => _cts.Token;
+    Task ISessionSink.SendJsonAsync(JsonObject msg) => SendJsonAsync(msg, _ct);
+    Task ISessionSink.SendMediaAsync(byte channel, uint seq, byte flags, ReadOnlyMemory<byte> payload) =>
+        SendAsync(Protocol.EncodeMedia(channel, seq, flags, payload.Span), _ct);
+    Task<bool> ISessionSink.ConfirmAsync(string title, string detail) => ConfirmAsync(title, detail);
 
     bool IsOwner => _role == "owner";
     bool CanControl => IsOwner || _perm == "control";
@@ -193,6 +204,7 @@ sealed class AgentSession : IAsyncDisposable, IAssistantUi
             channel.Dispose();
             var failures = _agent.RecordFailure();
             Log.Write($"[session] wrong password from {_ip ?? "unknown"} ({failures} in a row)");
+            _agent.Activity?.Invoke("wrongpw", $"Wrong app password typed{(_ip is null ? "" : $" from {_ip}")}.");
             _ = _agent.NotifyAsync("Wrong password", $"Someone typed a wrong password for {_host.Name}{(_ip is null ? "" : $" from {_ip}")}.");
             await DenyAsync(guest is null ? "password" : "guest-expired", _agent.LockoutRemaining(), ct);
             return false;
@@ -208,6 +220,7 @@ sealed class AgentSession : IAsyncDisposable, IAssistantUi
         }
         _device = (string?)proof?["device"];
         Log.Write($"[session] {_role} connected from {_ip ?? "unknown"}");
+        _agent.Activity?.Invoke("connect", guest is null ? $"A phone connected{(_ip is null ? "" : $" from {_ip}")}." : $"Guest link \"{guest.Label}\" connected ({guest.Perm}).");
         _ = _agent.NotifyAsync(
             guest is null ? "Phone connected" : "Guest connected",
             guest is null ? $"A phone connected to {_host.Name}{(_ip is null ? "" : $" from {_ip}")}." : $"Guest link \"{guest.Label}\" is being used ({guest.Perm}).",
@@ -229,8 +242,9 @@ sealed class AgentSession : IAsyncDisposable, IAssistantUi
             ["role"] = _role,
             ["perm"] = _perm,
             ["features"] = IsOwner
-                ? new JsonArray("screen", "files", "search", "upload", "clipboard", "actions", "status", "apps", "guests", "alerts", "ai")
+                ? new JsonArray("screen", "files", "search", "upload", "clipboard", "actions", "status", "apps", "guests", "alerts", "ai", "ai-voice", "ai-agent", "x")
                 : new JsonArray("screen"),
+            ["ops"] = IsOwner && _host.Features is { } fh ? new JsonArray(fh.Ops.Select(o => (JsonNode)o).ToArray()) : new JsonArray(),
             ["ai"] = IsOwner && cfg.HasAi,
             ["alerts"] = IsOwner && _device is not null && _agent.Push.Has(_device),
         };
@@ -602,9 +616,22 @@ sealed class AgentSession : IAsyncDisposable, IAssistantUi
 
             // ----- assistant -----
             case "ai":
+            case "ai-voice":
             {
                 var text = ((string?)msg["text"] ?? "").Trim();
-                if (text.Length == 0 || text.Length > 2000) break;
+                byte[]? audio = null;
+                if (t == "ai-voice")
+                {
+                    try
+                    {
+                        audio = Convert.FromBase64String((string?)msg["audio"] ?? "");
+                    }
+                    catch (FormatException)
+                    {
+                    }
+                    if (audio is not { Length: > 100 and < 8 * 1024 * 1024 }) break;
+                }
+                else if (text.Length == 0 || text.Length > 2000) break;
                 if (!_agent.Config.HasAi)
                 {
                     await SendJsonAsync(new JsonObject { ["t"] = "ai-error", ["rid"] = rid, ["error"] = "The assistant is off. Add a Groq API key in the PC app." }, ct);
@@ -616,9 +643,14 @@ sealed class AgentSession : IAsyncDisposable, IAssistantUi
                     break;
                 }
                 _assistant ??= new Assistant(_agent.Config, _host, _agent.Files, _agent.Http);
-                _ = Task.Run(() => AskAssistantAsync(rid, text, ct), ct);
+                var agentMode = msg["agent"] is JsonValue av && av.TryGetValue<bool>(out var am) && am;
+                var mime = (string?)msg["mime"];
+                _ = Task.Run(() => AskAssistantAsync(rid, text, ct, agentMode, audio, mime), ct);
                 break;
             }
+            case "ai-stop":
+                _aiStop?.Cancel();
+                break;
             case "ai-confirm":
                 if ((string?)msg["cid"] is { } cid && _confirms.TryRemove(cid, out var tcs))
                     tcs.TrySetResult(msg["ok"] is JsonValue okv && okv.TryGetValue<bool>(out var yes) && yes);
@@ -626,6 +658,53 @@ sealed class AgentSession : IAsyncDisposable, IAssistantUi
             case "ai-reset":
                 _assistant?.Reset();
                 break;
+
+            // ----- extra features (see IFeatureHost) -----
+            case "vack":
+                _host.Features?.VideoAck((uint)Math.Clamp(Num(msg["seq"], 0), 0, uint.MaxValue));
+                break;
+            case "x":
+            {
+                var op = (string?)msg["op"] ?? "";
+                var args = msg["args"] as JsonObject ?? [];
+                _ = Task.Run(() => FeatureAsync(rid, op, (JsonObject)args.DeepClone(), ct), ct);
+                break;
+            }
+        }
+    }
+
+    async Task FeatureAsync(uint rid, string op, JsonObject args, CancellationToken ct)
+    {
+        JsonObject reply;
+        var features = _host.Features;
+        try
+        {
+            if (features is null || !features.Ops.Contains(op)) throw new FeatureException("Update the app on your PC to use this.");
+            reply = await features.CallAsync(op, args, this, ct);
+            reply["ok"] = true;
+        }
+        catch (FeatureException ex)
+        {
+            reply = new JsonObject { ["ok"] = false, ["error"] = ex.Message };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"[session] {op} failed: {ex}");
+            reply = new JsonObject { ["ok"] = false, ["error"] = $"That didn't work on the PC ({ex.GetType().Name}: {ex.Message})." };
+        }
+        reply["t"] = "x";
+        reply["rid"] = rid;
+        reply["op"] = op;
+        try
+        {
+            await SendJsonAsync(reply, ct);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException)
+        {
         }
     }
 
@@ -775,13 +854,26 @@ sealed class AgentSession : IAsyncDisposable, IAssistantUi
 
     // ---------- assistant ----------
 
-    async Task AskAssistantAsync(uint rid, string text, CancellationToken ct)
+    async Task AskAssistantAsync(uint rid, string text, CancellationToken ct, bool agent = false, byte[]? audio = null, string? mime = null)
     {
         _aiRid = rid;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _aiStop = stop;
         try
         {
-            var answer = await _assistant!.AskAsync(text, this, ct);
+            if (audio is not null)
+            {
+                await ((IAssistantUi)this).StepAsync("Listening to your recording");
+                text = await Assistant.TranscribeAsync(_agent.Config, _agent.Http, audio, mime ?? "audio/webm", stop.Token);
+                if (text.Length == 0) throw new AssistantException("I couldn't hear anything in that recording.");
+                await SendJsonAsync(new JsonObject { ["t"] = "ai-heard", ["rid"] = rid, ["text"] = text }, ct);
+            }
+            var answer = await _assistant!.AskAsync(text, this, stop.Token, agent);
             await SendJsonAsync(new JsonObject { ["t"] = "ai-reply", ["rid"] = rid, ["text"] = answer }, ct);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            await SendJsonAsync(new JsonObject { ["t"] = "ai-reply", ["rid"] = rid, ["text"] = "Stopped." }, ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -796,11 +888,25 @@ sealed class AgentSession : IAsyncDisposable, IAssistantUi
         }
         finally
         {
+            _aiStop = null;
             Interlocked.Exchange(ref _aiBusy, 0);
         }
     }
 
     uint _aiRid;
+    CancellationTokenSource? _aiStop;
+
+    // A yes/no question for the phone user (features, e.g. a risky agent step).
+    async Task<bool> ConfirmAsync(string title, string detail)
+    {
+        var cid = GuestStore.Base64Url(RandomNumberGenerator.GetBytes(6));
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _confirms[cid] = tcs;
+        await SendJsonAsync(new JsonObject { ["t"] = "x-ask", ["cid"] = cid, ["title"] = title, ["text"] = detail }, _ct);
+        var done = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromMinutes(2), _ct));
+        _confirms.TryRemove(cid, out _);
+        return done == tcs.Task && tcs.Task.Result;
+    }
 
     Task IAssistantUi.StepAsync(string label) =>
         SendJsonAsync(new JsonObject { ["t"] = "ai-step", ["rid"] = _aiRid, ["label"] = label }, _ct);

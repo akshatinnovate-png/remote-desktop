@@ -361,4 +361,50 @@ static class Native
     // Ctrl+Alt+Del. Works from a LocalSystem service when the SoftwareSASGeneration policy allows it.
     [DllImport("sas.dll")]
     public static extern void SendSAS(bool asUser);
+
+    // ---------- added for features ----------
+
+    public const int STARTF_USESHOWWINDOW = 0x00000001;
+    public const int STARTF_USESTDHANDLES = 0x00000100;
+    public const uint HANDLE_FLAG_INHERIT = 0x00000001;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SECURITY_ATTRIBUTES
+    {
+        public int nLength;
+        public IntPtr lpSecurityDescriptor;
+        public bool bInheritHandle;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CreatePipe(out IntPtr read, out IntPtr write, ref SECURITY_ATTRIBUTES sa, int size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+
+    [DllImport("userenv.dll", SetLastError = true)]
+    public static extern bool CreateEnvironmentBlock(out IntPtr env, IntPtr token, bool inherit);
+
+    [DllImport("userenv.dll", SetLastError = true)]
+    public static extern bool DestroyEnvironmentBlock(IntPtr env);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool BlockInput(bool block);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
+    public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
+
+    [DllImport("user32.dll")]
+    public static extern uint GetLastInputInfo(ref LASTINPUTINFO info);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LASTINPUTINFO
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetCursorPos(int x, int y);
 }

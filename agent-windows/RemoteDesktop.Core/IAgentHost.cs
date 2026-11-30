@@ -54,6 +54,9 @@ public interface IAgentHost
 
     // Folders searched first (user folders), then the rest (drives).
     IReadOnlyList<string> SearchRoots();
+
+    // Extra abilities (terminal, camera, agent mode, ...), or null if the platform has none.
+    IFeatureHost? Features => null;
 }
 
 public static class Log
