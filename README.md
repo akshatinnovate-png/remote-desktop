@@ -15,7 +15,8 @@ The PC must be switched on and connected to the internet.
 |---|---|
 | Connection server | Working, tested |
 | Phone web app | Working, tested against the mock PC and the C# agent core |
-| Windows app | Built; not yet tested on a real PC |
+| Windows app | Working on a real PC (screen, input, lock screen, files) |
+| Android Phone Finder | Built in CI; not yet tested on a real phone |
 | Mock PC (for testing without Windows) | Working |
 
 ## How it works
@@ -103,6 +104,22 @@ JavaScript. Build that first with
 
 `test:ui` drives the phone page in a headless Chromium and needs Playwright installed.
 
+## Find my phone (Android)
+
+Lost your phone? The **Phone Finder** app (`PhoneFinder.apk` on the Releases page) lets
+your PC make it ring at full volume (even on silent or locked) and see where it is,
+including where it was last seen if it has gone offline.
+
+1. Install `PhoneFinder.apk` on the phone, enter your server address, tap **Turn on
+   protection**, and fix anything red in the checklist (location "Allow all the time",
+   no battery restrictions).
+2. On the PC, open Remote Desktop → **Find my phone** → **Pair a phone**, and type the
+   12-character code the phone shows.
+3. From then on: **Ring**, **Stop**, **Locate**, **Map**.
+
+Android doesn't let any app switch location on remotely; if it's off, you get the last
+position the phone knew. Details: [docs/FIND-MY-PHONE.md](docs/FIND-MY-PHONE.md).
+
 ## AI assistant
 
 1. Create a free API key at [console.groq.com](https://console.groq.com) → **API Keys**.
@@ -181,6 +198,7 @@ server/        connection server (Node.js)
 public/        phone web app (HTML/CSS/JS, no build step)
 public/js/protocol.js   encryption + message format, shared by everything
 agent-windows/ Windows app (C#): Core = protocol, Agent = Windows service + setup window
+android/       Phone Finder app (Kotlin): findcore = protocol (plain Kotlin), app = Android
 tools/         reference PC agent logic + mock PC for testing
 docs/          protocol spec
 test/          automated tests

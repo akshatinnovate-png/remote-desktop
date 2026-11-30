@@ -24,6 +24,7 @@ public sealed class AgentConfig
     // Find my phone: this PC's key for reading phones' location reports, and the paired phones.
     public string PhoneBoxPkcs8 { get; set; } = "";
     public List<PairedPhone> Phones { get; set; } = [];
+    public string FinderMessage { get; set; } = "";
 
     static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 

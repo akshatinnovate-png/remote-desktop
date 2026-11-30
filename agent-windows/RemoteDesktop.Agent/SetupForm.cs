@@ -103,6 +103,9 @@ sealed class SetupForm : Form
         _aiState.Font = Theme.Font(9.5f, FontStyle.Bold);
         layout.Controls.Add(_aiState);
 
+        layout.Controls.Add(Heading("FIND MY PHONE"));
+        layout.Controls.Add(new FindPhonePanel(_config, Px, ContentWidth));
+
         layout.Controls.Add(Heading("BACKGROUND SERVICE"));
         layout.Controls.Add(Note("Starts with Windows, so this PC can be reached even when it is locked or nobody is signed in."));
         _install.Click += (_, _) => Busy(DoInstall);
@@ -129,6 +132,21 @@ sealed class SetupForm : Form
     {
         base.OnHandleCreated(e);
         Theme.DarkTitleBar(Handle);
+    }
+
+    // Taller than the screen (small laptops): fix the height and scroll instead.
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        var area = Screen.FromControl(this).WorkingArea;
+        if (Height > area.Height * 0.92)
+        {
+            var width = Width + SystemInformation.VerticalScrollBarWidth;
+            AutoSize = false;
+            AutoScroll = true;
+            Size = new Size(width, (int)(area.Height * 0.92));
+            Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
+        }
     }
 
     int Px(int logical) => LogicalToDeviceUnits(logical);
