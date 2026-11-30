@@ -5,8 +5,12 @@ import { Files } from './files.js';
 import { Home } from './home.js';
 import { Assistant } from './assistant.js';
 import { Security } from './security.js';
+import { Shield } from './shield.js';
+import { Tools } from './tools.js';
+import { GameMode, GamePad, gameModeSupported } from './game.js';
+import { drawDesk } from './desk.js';
 import { normalizeCode, formatCode } from './protocol.js';
-import { $, el, icon, para, dialog, toast, store, deviceId, nextRid, formatDuration } from './util.js';
+import { $, el, para, dialog, toast, store, deviceId, nextRid, formatDuration, native } from './util.js';
 
 const WS_URL = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`;
 const QUALITY = {
@@ -46,7 +50,7 @@ const pending = new Map(); // rid -> resolve, for request/response messages
 
 // ---------- RPC: request with a rid, resolve on the reply ----------
 
-const REPLY_TYPES = new Set(['result', 'sysinfo', 'apps', 'clip', 'guest', 'guests']);
+const REPLY_TYPES = new Set(['result', 'sysinfo', 'apps', 'clip', 'guest', 'guests', 'x']);
 
 function rpc(msg, timeoutMs = 15000) {
   const rid = nextRid();
@@ -59,6 +63,9 @@ function rpc(msg, timeoutMs = 15000) {
     }, timeoutMs);
   });
 }
+
+// Extra features (terminal, camera, macros, ...): { t: 'x', op, args } -> { ok, ...reply }.
+const xcall = (op, args = {}, timeoutMs = 15000) => rpc({ t: 'x', op, args }, timeoutMs);
 
 function failPending() {
   for (const resolve of pending.values()) resolve({ ok: false, error: 'Connection lost.' });
@@ -84,9 +91,25 @@ const files = new Files({
   sendPlain: (p) => session?.sendPlain(p) ?? Promise.resolve(),
   confirm: (text) => dialog({ title: 'Large file', body: para(text), ok: 'Download', icon: 'file' }),
 });
-const home = new Home({ rpc });
+const home = new Home({ rpc, xcall });
 const assistant = new Assistant({ send });
 const security = new Security({ rpc });
+const shield = new Shield({ xcall, rpc });
+const tools = new Tools({ xcall });
+const game = new GameMode({
+  draw: (frame, w, h) => viewer.drawVideo(frame, w, h),
+  xcall,
+  send,
+  onState: (on) => {
+    $('hud-mode').textContent = on ? 'GAME' : 'PICTURES';
+    $('stream-mode').querySelectorAll('button').forEach((b) => {
+      const sel = (b.dataset.stream === 'game') === on;
+      b.classList.toggle('on', sel);
+      b.setAttribute('aria-pressed', String(sel));
+    });
+  },
+});
+const pad = new GamePad({ root: $('pad'), xcall });
 
 // ---------- connect screen ----------
 
@@ -103,10 +126,12 @@ function setStep(stage) {
   const idx = STEP_ORDER.indexOf(stage);
   $('connect-steps').hidden = idx < 0;
   $('connect-form').classList.toggle('busy', idx >= 0);
-  $('connect-steps').querySelectorAll('li').forEach((li, i) => {
+  $('connect-steps').querySelectorAll('.ln').forEach((li, i) => {
     li.classList.toggle('done', i < idx);
     li.classList.toggle('active', i === idx);
+    li.querySelector('.st').textContent = i < idx ? '[ OK ]' : '[ .. ]';
   });
+  $('connect-steps').querySelector('.bar i').style.width = `${Math.max(0, ((idx + 0.5) / STEP_ORDER.length) * 100)}%`;
 }
 
 codeInput.addEventListener('input', () => {
@@ -129,7 +154,10 @@ function renderSaved() {
   for (const pc of list) {
     const li = el('li');
     const avatar = el('span', 'pc-avatar');
-    avatar.append(icon('monitor'));
+    const img = el('img');
+    img.src = '/px/screen.svg';
+    img.alt = '';
+    avatar.append(img);
     const pick = el('button', 'pc-pick');
     pick.type = 'button';
     pick.append(el('span', 'pc-name', pc.name || 'PC'), el('span', 'pc-code', formatCode(pc.code)));
@@ -242,6 +270,12 @@ function startSession({ code, pw = null, guestInfo = null }) {
       return;
     }
     if (m.t === 'status') return updateStatus(m);
+    if (m.t === 'xs') {
+      if (m.op === 'video' && m.ended) return game.on && game.stop(false);
+      tools.handleStream(m);
+      return;
+    }
+    if (m.t === 'x-ask') return askFromPc(m);
     if (files.handleMessage(m) || assistant.handleMessage(m)) return;
     if (m.rid != null && pending.has(m.rid) && REPLY_TYPES.has(m.t)) {
       pending.get(m.rid)(m);
@@ -249,6 +283,15 @@ function startSession({ code, pw = null, guestInfo = null }) {
     }
   });
   s.addEventListener('filechunk', (e) => files.handleChunk(e.detail));
+  s.addEventListener('media', (e) => {
+    const m = e.detail;
+    if (m.channel === 2) {
+      stats.frames++;
+      stats.bytes += m.data.length;
+      stats.last = performance.now();
+      game.handle(m);
+    } else shield.handleMedia(m);
+  });
 
   s.addEventListener('close', async (e) => {
     if (s !== session) return;
@@ -257,6 +300,10 @@ function startSession({ code, pw = null, guestInfo = null }) {
     failPending();
     files.abortAll();
     assistant.abort();
+    if (game.on) game.stop(false);
+    pad.toggle(false);
+    shield.reset();
+    tools.reset();
     const { reason, message } = e.detail;
     if (reason === 'closed') return;
 
@@ -331,10 +378,19 @@ function enterApp(w) {
   }
 
   const f = current.features;
-  home.setFeatures(f);
+  const ops = w.ops ?? [];
+  current.ops = ops;
+  home.setFeatures(f, ops);
   files.setFeatures(f);
-  assistant.setAvailable(!!w.ai);
+  assistant.setAvailable(!!w.ai, f);
   security.setPc({ code: current.code, fingerprint: current.fingerprint, features: f, alerts: w.alerts });
+  shield.setOps(ops);
+  tools.setOps(ops);
+  $('go-tools').hidden = !ops.includes('term-start');
+  document.querySelector('.dock').style.gridTemplateColumns = `repeat(${ops.includes('term-start') ? 6 : 5}, 1fr)`;
+  $('stream-mode').closest('.field').hidden = !ops.includes('video-start') || !gameModeSupported();
+  $('game-note').hidden = $('stream-mode').closest('.field').hidden;
+  $('pad-button').hidden = !ops.includes('keyx');
   if (f.includes('actions')) {
     showTab('home');
   } else {
@@ -356,6 +412,10 @@ function leave() {
   home.reset();
   files.reset();
   assistant.reset();
+  shield.reset();
+  tools.reset();
+  if (game.on) game.stop(false);
+  pad.toggle(false);
   viewer.reset();
   releaseWakeLock();
   hideBadge();
@@ -378,19 +438,26 @@ async function confirmLeave() {
 // ---------- tabs ----------
 
 function showTab(name, show = true) {
+  if (tab === 'security' && name !== 'security') shield.onHide();
   tab = name;
   document.querySelectorAll('.tab').forEach((t) => (t.hidden = t.dataset.tab !== name));
-  document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.go === name));
+  document.querySelectorAll('.dock button').forEach((b) => b.classList.toggle('active', b.dataset.go === name));
   if (!show) return;
   $('viewer-view').hidden = true;
   $('app-view').hidden = false;
   document.body.classList.remove('viewing');
   send({ t: 'stream', on: false }); // don't use data on a screen nobody is looking at
+  if (game.on) game.stop();
+  pad.toggle(false);
   window.scrollTo(0, 0);
   if (name === 'home') home.onShow();
   else home.stop();
   if (name === 'files') files.onShow();
-  if (name === 'security') security.onShow();
+  if (name === 'security') {
+    security.onShow();
+    shield.onShow();
+  }
+  if (name === 'tools') tools.onShow();
 }
 
 function showScreen() {
@@ -403,7 +470,7 @@ function showScreen() {
   requestWakeLock();
 }
 
-document.querySelectorAll('.tabbar button').forEach((b) =>
+document.querySelectorAll('.dock button').forEach((b) =>
   b.addEventListener('click', () => (b.dataset.go === 'screen' ? showScreen() : showTab(b.dataset.go))),
 );
 $('btn-leave').addEventListener('click', confirmLeave);
@@ -487,6 +554,39 @@ $('fullscreen-button').addEventListener('click', () => {
   else (root.requestFullscreen ?? root.webkitRequestFullscreen)?.call(root)?.catch?.(() => {});
 });
 $('fullscreen-button').hidden = !(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+
+// Game mode (H.264 video) or pictures.
+$('stream-mode').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-stream]');
+  if (!b) return;
+  if (b.dataset.stream === 'game' && !game.on) {
+    const q = QUALITY[$('quality-select').value] ?? QUALITY.balanced;
+    toast('Starting game mode…', 'ok', 'GAME MODE');
+    try {
+      send({ t: 'stream', on: false }); // pictures off while video runs
+      await game.start({ screen: currentScreen, maxW: Math.min(1920, q.maxW), fps: 30, kbps: q.maxW >= 2000 ? 8000 : q.maxW >= 1500 ? 5000 : 3000 });
+      closePanels();
+    } catch (err) {
+      send({ t: 'stream', on: true });
+      toast(err.message, 'error');
+    }
+  } else if (b.dataset.stream === 'pictures' && game.on) {
+    game.stop();
+    send({ t: 'stream', on: true });
+  }
+});
+$('pad-button').addEventListener('click', () => {
+  pad.toggle();
+  $('pad-button').classList.toggle('on', pad.visible);
+  closePanels();
+});
+$('curtain-button').addEventListener('click', () => home.setCurtain(!home.curtain));
+
+// A yes/no question from the PC (e.g. a feature asking before something risky).
+async function askFromPc(m) {
+  const ok = await dialog({ title: m.title, body: para(m.text), ok: 'Allow', cancel: 'Don\'t', icon: 'warn' });
+  send({ t: 'ai-confirm', cid: m.cid, ok });
+}
 
 // ---------- live stats: delay, frames per second, data rate ----------
 
@@ -572,6 +672,8 @@ function startFromLink() {
 
 // ---------- start ----------
 
+drawDesk($('desk'));
+if (native) document.body.classList.add('native');
 renderSaved();
 const last = savedPcs()[0];
 if (last) codeInput.value = formatCode(last.code);

@@ -157,6 +157,106 @@ sealed class FakeHost(string filesRoot, byte[]? image) : IAgentHost
     public string UploadFolder() => Path.Combine(filesRoot, "uploads");
 
     public IReadOnlyList<string> SearchRoots() => [filesRoot];
+
+    public IFeatureHost? Features { get; } = new FakeFeatures();
+}
+
+// A few of the Windows app's extra features, faked, so the phone side and the protocol can be tested.
+sealed class FakeFeatures : IFeatureHost
+{
+    readonly List<JsonObject> _macros = [];
+    bool _curtain;
+    public readonly List<string> Keys = [];
+
+    public IReadOnlyCollection<string> Ops { get; } = new HashSet<string>
+    {
+        "curtain", "open", "keyx", "term-start", "term-in", "term-stop", "term-break", "macro-list", "macro-save", "macro-run", "macro-delete", "macro-cancel",
+        "sched-list", "activity", "alert-settings", "cam-list", "cam-start", "cam-stop", "captures", "locate", "phones", "prox", "ask",
+    };
+
+    public async Task<JsonObject> CallAsync(string op, JsonObject a, ISessionSink session, CancellationToken ct)
+    {
+        switch (op)
+        {
+            case "curtain":
+                _curtain = (bool?)a["on"] ?? false;
+                return new JsonObject { ["on"] = _curtain };
+            case "open":
+                if (((string?)a["target"] ?? "").Length == 0) throw new FeatureException("Nothing to open.");
+                return [];
+            case "keyx":
+                Keys.Add($"{a["key"]}:{a["down"]}");
+                return new JsonObject { ["count"] = Keys.Count };
+            case "term-start":
+                return new JsonObject { ["id"] = "t1", ["admin"] = (bool?)a["admin"] ?? false };
+            case "term-in":
+            {
+                var cmd = (string?)a["cmd"] ?? "";
+                _ = Task.Run(async () =>
+                {
+                    await session.SendJsonAsync(new JsonObject { ["t"] = "xs", ["op"] = "term", ["id"] = "t1", ["data"] = $"you typed: {cmd}\n" });
+                    await session.SendJsonAsync(new JsonObject { ["t"] = "xs", ["op"] = "term", ["id"] = "t1", ["done"] = true, ["cwd"] = @"C:\Users\test" });
+                }, ct);
+                return [];
+            }
+            case "term-stop":
+            case "term-break":
+            case "macro-delete":
+            case "macro-cancel":
+            case "alert-settings":
+            case "cam-stop":
+            case "prox":
+                return new JsonObject { ["id"] = "t1", ["prox"] = new JsonObject { ["on"] = (bool?)a["on"] ?? false } };
+            case "macro-list":
+                return new JsonObject { ["macros"] = new JsonArray(_macros.Select(m => (JsonNode)m.DeepClone()).ToArray()), ["running"] = new JsonArray(), ["presets"] = new JsonArray(new JsonObject { ["name"] = "Show desktop", ["steps"] = new JsonArray(new JsonObject { ["kind"] = "keys", ["combo"] = "win+d" }) }) };
+            case "macro-save":
+            {
+                var m = (JsonObject)a["macro"]!.DeepClone();
+                m["id"] = $"m{_macros.Count + 1}";
+                _macros.Add(m);
+                return new JsonObject { ["macro"] = m.DeepClone() };
+            }
+            case "macro-run":
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(100, ct);
+                    await session.SendJsonAsync(new JsonObject { ["t"] = "xs", ["op"] = "macro", ["run"] = "r1", ["done"] = true });
+                }, ct);
+                return new JsonObject { ["run"] = "r1" };
+            case "sched-list":
+                return new JsonObject { ["schedules"] = new JsonArray(new JsonObject { ["id"] = "s1", ["time"] = "23:00", ["days"] = new JsonArray(1, 2, 3, 4, 5), ["action"] = "lock" }), ["limits"] = new JsonArray(new JsonObject { ["id"] = "l1", ["app"] = "game.exe", ["from"] = "21:00", ["to"] = "07:00" }) };
+            case "activity":
+                return new JsonObject
+                {
+                    ["events"] = new JsonArray(
+                        new JsonObject { ["at"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ["kind"] = "usb", ["text"] = "A USB drive was plugged in: E: \"KINGSTON\" (29 GB)." },
+                        new JsonObject { ["at"] = DateTimeOffset.UtcNow.AddMinutes(-40).ToUnixTimeMilliseconds(), ["kind"] = "intruder", ["text"] = "Someone typed a wrong Windows password. Photo taken." },
+                        new JsonObject { ["at"] = DateTimeOffset.UtcNow.AddHours(-2).ToUnixTimeMilliseconds(), ["kind"] = "connect", ["text"] = "A phone connected." }),
+                    ["alerts"] = new JsonObject { ["usb"] = true, ["signin"] = true, ["installs"] = false, ["limits"] = true, ["intruder"] = true, ["wrongpw"] = true },
+                };
+            case "cam-list":
+                return new JsonObject { ["cameras"] = new JsonArray(new JsonObject { ["id"] = "c1", ["name"] = "Integrated Camera" }), ["cctv"] = false, ["sensitivity"] = 3 };
+            case "cam-start":
+                _ = Task.Run(async () =>
+                {
+                    for (uint i = 1; i <= 3 && !session.Closed.IsCancellationRequested; i++)
+                    {
+                        await session.SendMediaAsync(Protocol.MediaCamera, i, 0, new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 });
+                        await Task.Delay(50, ct);
+                    }
+                }, ct);
+                return new JsonObject { ["w"] = 640, ["h"] = 360 };
+            case "captures":
+                return new JsonObject { ["items"] = new JsonArray() };
+            case "locate":
+                return new JsonObject { ["lat"] = 12.9716, ["lon"] = 77.5946, ["acc"] = 25, ["source"] = "WiFi", ["at"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() };
+            case "phones":
+                return new JsonObject { ["phones"] = new JsonArray(new JsonObject { ["code"] = "ABCD", ["name"] = "Pixel 8", ["near"] = true, ["rssi"] = -58 }), ["prox"] = new JsonObject { ["on"] = false, ["seconds"] = 60 } };
+            case "ask":
+                return new JsonObject { ["allowed"] = await session.ConfirmAsync("Allow this?", "The test asks a question.") };
+        }
+        throw new FeatureException("Unknown op.");
+    }
 }
 
 // Find-my-phone from the PC side, for tests:
@@ -180,6 +280,19 @@ static class PhoneCli
                 cfg.Phones.Add(phone);
                 cfg.Save(opts["state"]);
                 result = new JsonObject { ["ok"] = true, ["code"] = phone.Code, ["name"] = phone.Name };
+            }
+            else if (op == "events")
+            {
+                // Waits for one event from the paired phone, then sends it an alert with a photo.
+                var phone = cfg.Phones.Single(p => p.Code == PhoneLink.NormalizeCode(opts["device"]));
+                var got = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+                link.FindPhone = code => cfg.Phones.FirstOrDefault(p => p.Code == code);
+                link.PhoneEvent += (p, ev) => got.TrySetResult(ev);
+                await link.SubscribeAsync(phone.Code);
+                Console.WriteLine("SUBSCRIBED");
+                var done = await Task.WhenAny(got.Task, Task.Delay(10_000));
+                var alert = await link.CommandAsync(phone, "alert", new JsonObject { ["title"] = "Test alert", ["body"] = "body", ["photo"] = Convert.ToBase64String(new byte[50_000]) });
+                result = new JsonObject { ["ok"] = true, ["event"] = done == got.Task ? got.Task.Result.DeepClone() : null, ["alert"] = alert };
             }
             else if (op == "screen")
             {

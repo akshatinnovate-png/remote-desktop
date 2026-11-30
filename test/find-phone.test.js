@@ -8,7 +8,7 @@ import path from 'node:path';
 import WebSocket from 'ws';
 import { createAppServer } from '../server/index.js';
 import { generateIdentity, sign, verify, b64, unb64, concat, generateCode } from '../public/js/protocol.js';
-import { deviceCode, normalizeDeviceCode, formatDeviceCode, ownerSignedData, registerSignedData, sealCommand, openReply, openReport, openFrame, generateBoxKey } from '../server/device-crypto.js';
+import { deviceCode, normalizeDeviceCode, formatDeviceCode, ownerSignedData, registerSignedData, sealCommand, openReply, openReport, openFrame, openEvent, generateBoxKey } from '../server/device-crypto.js';
 import { FakePhone } from '../tools/fake-phone.js';
 
 let app, wsUrl, phone, pc;
@@ -227,6 +227,39 @@ test('taps and global buttons during screen sharing reach the phone', async () =
   phone.refuse = false;
   assert.deepEqual(refused, { ok: false, error: 'refused' });
   o.close();
+});
+
+test('phone events reach subscribed PCs, signed by the phone and readable only by the PC', async () => {
+  const o = await owner();
+  const device = await o.call({ t: 'lookup', device: phone.code });
+  const events = [];
+  o.ws.on('message', (d) => {
+    const m = JSON.parse(d.toString());
+    if (m.t === 'event') events.push(m);
+  });
+  o.ws.send(JSON.stringify({ t: 'subscribe', device: phone.code }));
+  await new Promise((r) => setTimeout(r, 100));
+  phone.eventAcks = [];
+  await phone.sendEvent({ type: 'notif', app: 'WhatsApp', title: 'Mom', text: 'Call me', key: 'k1', reply: true });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(events.length, 1);
+  assert.equal(phone.eventAcks.at(-1).delivered, 1);
+  const ev = await openEvent({ pcBoxPrivate: pc.box.privateKey, phoneSignPub: unb64(device.signPub), blob: unb64(events[0].blob), sig: unb64(events[0].sig) });
+  assert.equal(ev.text, 'Call me');
+  assert.ok(!Buffer.from(unb64(events[0].blob)).toString('latin1').includes('Call me'));
+  // A forged signature is rejected.
+  await assert.rejects(openEvent({ pcBoxPrivate: pc.box.privateKey, phoneSignPub: unb64(device.signPub), blob: unb64(events[0].blob), sig: new Uint8Array(64) }));
+  // New phone ops: alerts with a photo, notification replies.
+  assert.equal((await command(o, device, 'alert', { title: 'Wrong Windows password', body: 'x', photo: b64(new Uint8Array(40_000)) })).ok, true);
+  assert.equal(phone.alerts.at(-1).title, 'Wrong Windows password');
+  assert.equal((await command(o, device, 'notif-reply', { key: 'k1', text: 'On my way' })).ok, true);
+  assert.deepEqual(phone.replies.at(-1), { key: 'k1', text: 'On my way' });
+  o.close();
+  await new Promise((r) => setTimeout(r, 100));
+  phone.eventAcks = [];
+  await phone.sendEvent({ type: 'notif', text: 'nobody listening' });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(phone.eventAcks.at(-1).delivered, 0, 'subscription ends with the connection');
 });
 
 test('a phone without the screen feature refuses screen sharing', async () => {

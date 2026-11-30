@@ -90,6 +90,30 @@ test('screen sharing: the PC starts it, receives decrypted frames, and taps reac
   assert.equal(phone.screenTimer, null, 'the phone stopped capturing after the session ended');
 });
 
+test('phone events: the PC verifies and decrypts them, and its alerts (with a photo) reach the phone', { skip }, async () => {
+  const r = await new Promise((resolve, reject) => {
+    const child = spawn('dotnet', [dll, '--phone', 'events', '--state', stateFile, '--device', phone.code]);
+    let out = '';
+    child.stdout.on('data', async (d) => {
+      const before = out;
+      out += d.toString();
+      if (!before.includes('SUBSCRIBED') && out.includes('SUBSCRIBED')) {
+        await phone.sendEvent({ type: 'notif', app: 'WhatsApp', title: 'Mom', text: 'Call me', key: 'k9', reply: true });
+      }
+    });
+    child.on('error', reject);
+    child.on('close', () => {
+      const line = out.split('\n').find((l) => l.startsWith('RESULT '));
+      line ? resolve(JSON.parse(line.slice(7))) : reject(new Error(out));
+    });
+  });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.event?.text, 'Call me');
+  assert.equal(r.alert.ok, true);
+  assert.equal(phone.alerts.at(-1).title, 'Test alert');
+  assert.ok(phone.alerts.at(-1).photo.length > 60_000);
+});
+
 test('last seen: the PC decrypts the phone\'s stored report', { skip }, async () => {
   await phone.report();
   await new Promise((r) => setTimeout(r, 100));

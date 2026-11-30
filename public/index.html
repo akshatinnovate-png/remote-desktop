@@ -3,33 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#0a0b0f">
+  <meta name="theme-color" content="#1f1b1d">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <title>Remote Desktop</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/inter-tight-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/vt323-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/jetbrains-mono-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/js/app.js"></script>
 </head>
 <body>
-  <div class="backdrop" aria-hidden="true">
-    <span class="orb orb-1"></span>
-    <span class="orb orb-2"></span>
-    <div class="dots"></div>
-  </div>
-
-  <!-- Icon set (stroke icons, 24px grid) -->
+  <!-- Small line icons (file types, transfers) -->
   <svg class="svg-defs" width="0" height="0" aria-hidden="true">
-    <defs>
-      <linearGradient id="g-accent" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#7c8cff"/>
-        <stop offset="1" stop-color="#a77bff"/>
-      </linearGradient>
-    </defs>
+    
     <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
@@ -73,215 +64,405 @@
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
   </svg>
 
+  <canvas id="desk" class="desk-canvas" aria-hidden="true"></canvas>
+  <div class="desk-frame" aria-hidden="true"></div>
+
   <!-- ===== Connect ===== -->
-  <main id="connect-view" class="view">
-    <div class="connect-inner">
-      <header class="hero">
-        <div class="brand-mark"><img src="/icon.svg" alt="" width="56" height="56"></div>
-        <h1>Remote Desktop</h1>
-        <p class="tagline">Your PC, wherever you are.</p>
-      </header>
+  <main id="connect-view" class="view connect">
+    <header class="phonebar">
+      <span class="brand"><span class="mark"></span>RD.OS</span>
+      <span class="spacer"></span>
+      <span class="net" id="connect-net">E2E · v0.7</span>
+    </header>
 
-      <form id="connect-form" class="card" autocomplete="off" novalidate>
-        <label for="code-input" class="field-label">PC code</label>
-        <input id="code-input" name="code" inputmode="numeric" autocomplete="off" placeholder="000 000 000" maxlength="11" required>
-
-        <label for="password-input" class="field-label">Password</label>
-        <div class="password-row">
-          <input id="password-input" name="password" type="password" autocomplete="current-password" placeholder="Set on your PC" required>
-          <button type="button" id="toggle-password" class="icon-btn" aria-label="Show password"><svg class="ic"><use href="#i-eye"/></svg></button>
-        </div>
-
-        <button id="connect-button" type="submit" class="btn primary block lg">
-          <span class="btn-label">Connect</span>
-          <span class="spinner" aria-hidden="true"></span>
-        </button>
-
-        <ol id="connect-steps" class="steps" hidden aria-hidden="true">
-          <li data-step="connecting"><span class="dot"></span>Server</li>
-          <li data-step="waiting"><span class="dot"></span>Your PC</li>
-          <li data-step="verifying"><span class="dot"></span>Identity</li>
-          <li data-step="authenticating"><span class="dot"></span>Password</li>
-        </ol>
-        <p id="connect-status" class="status" role="status" aria-live="polite"></p>
-      </form>
-
-      <section id="saved-section" class="saved" hidden>
-        <h2 class="section-title">Your PCs</h2>
-        <ul id="saved-list"></ul>
+    <div class="stack">
+      <section class="win focused" aria-labelledby="t-connect">
+        <div class="tb"><span class="t" id="t-connect">CONNECT.EXE</span><span class="ver">v0.7</span></div>
+        <form id="connect-form" class="body" autocomplete="off" novalidate>
+          <div class="kicker">Remote Desktop · your PC, anywhere</div>
+          <h1 class="h1">Open your PC.</h1>
+          <label class="field" for="code-input">PC code
+            <input id="code-input" class="input big mono" name="code" inputmode="numeric" autocomplete="off" placeholder="000 000 000" maxlength="11" required>
+          </label>
+          <label class="field" for="password-input">Password
+            <span class="input-row">
+              <input id="password-input" class="input big" name="password" type="password" autocomplete="current-password" placeholder="Set on your PC" required>
+              <button type="button" id="toggle-password" class="btn ghost sq" aria-label="Show password">◉</button>
+            </span>
+          </label>
+          <button id="connect-button" type="submit" class="m-primary">
+            <span class="btn-label">Connect ▸</span>
+          </button>
+          <div id="connect-steps" class="boot" hidden aria-hidden="true">
+            <div class="ln" data-step="connecting"><span class="st">[ .. ]</span> Reaching the server</div>
+            <div class="ln" data-step="waiting"><span class="st">[ .. ]</span> Waking your PC</div>
+            <div class="ln" data-step="verifying"><span class="st">[ .. ]</span> Checking the PC's identity</div>
+            <div class="ln" data-step="authenticating"><span class="st">[ .. ]</span> Checking your password</div>
+            <div class="bar"><i></i></div>
+          </div>
+          <p id="connect-status" class="status" role="status" aria-live="polite"></p>
+        </form>
       </section>
 
-      <ul class="features" aria-label="Highlights">
-        <li><svg class="ic"><use href="#i-shield"/></svg><span>End-to-end encrypted</span></li>
-        <li><svg class="ic"><use href="#i-lock"/></svg><span>Works on the lock screen</span></li>
-        <li><svg class="ic"><use href="#i-sparkle"/></svg><span>AI assistant built in</span></li>
-      </ul>
+      <section id="saved-section" class="win" hidden aria-labelledby="t-saved">
+        <div class="tb"><span class="t" id="t-saved">MY-PCS.LST</span></div>
+        <ul id="saved-list" class="rows"></ul>
+      </section>
+
+      <section class="win" aria-labelledby="t-about">
+        <div class="tb"><span class="t" id="t-about">README.TXT</span></div>
+        <div class="body">
+          <ul class="facts">
+            <li><span class="tag dark">E2E</span> Encrypted from your phone to your PC. The server only passes sealed data along.</li>
+            <li><span class="tag pink">LOCK</span> Works on the lock screen and sign-in screen.</li>
+            <li><span class="tag sky">AI</span> An assistant that can operate the PC for you.</li>
+          </ul>
+        </div>
+      </section>
     </div>
   </main>
 
   <!-- ===== Dashboard ===== -->
   <main id="app-view" class="view" hidden>
-    <header class="topbar">
-      <div class="pc-chip">
-        <span class="pc-chip-icon"><svg class="ic"><use href="#i-monitor"/></svg></span>
-        <span class="pc-chip-text">
-          <span id="pc-name" class="pc-name">PC</span>
-          <span class="pc-sub"><span id="pc-state-dot" class="state-dot"></span><span id="pc-state">Online</span><span id="pc-ping" class="ping"></span></span>
-        </span>
-      </div>
-      <button id="btn-leave" class="icon-btn" aria-label="Disconnect"><svg class="ic"><use href="#i-power"/></svg></button>
+    <header class="phonebar">
+      <span class="brand"><span class="mark"></span><span id="pc-name" class="pc-name">PC</span></span>
+      <span class="pc-sub"><span id="pc-state-dot" class="state-dot"></span><span id="pc-state">Online</span></span>
+      <span id="pc-ping" class="ping mono"></span>
+      <button id="btn-leave" class="net" aria-label="Disconnect">⏻ Exit</button>
     </header>
 
-    <div class="tabs">
+    <div class="tabs-wrap">
       <!-- Home -->
-      <section id="tab-home" class="tab" data-tab="home">
-        <div id="home-unsupported" class="empty-card" hidden>
-          <svg class="ic"><use href="#i-warn"/></svg>
-          <p>Update the app on your PC to get status, quick actions and more.</p>
-        </div>
-        <div id="home-content">
-          <div class="section-head"><h2 class="section-title">Status</h2><button id="status-refresh" class="icon-btn sm" aria-label="Refresh status"><svg class="ic"><use href="#i-refresh"/></svg></button></div>
-          <div class="stats">
-            <div class="stat" id="stat-battery"><div class="stat-top"><svg class="ic"><use href="#i-battery"/></svg><span>Battery</span></div><div class="stat-value">–</div><div class="meter"><span></span></div><div class="stat-note"></div></div>
-            <div class="stat" id="stat-cpu"><div class="stat-top"><svg class="ic"><use href="#i-cpu"/></svg><span>CPU</span></div><div class="stat-value">–</div><div class="meter"><span></span></div><div class="stat-note"></div></div>
-            <div class="stat" id="stat-memory"><div class="stat-top"><svg class="ic"><use href="#i-memory"/></svg><span>Memory</span></div><div class="stat-value">–</div><div class="meter"><span></span></div><div class="stat-note"></div></div>
-            <div class="stat" id="stat-disk"><div class="stat-top"><svg class="ic"><use href="#i-drive"/></svg><span>Storage</span></div><div class="stat-value">–</div><div class="meter"><span></span></div><div class="stat-note"></div></div>
-          </div>
-
-          <h2 class="section-title">Quick actions</h2>
-          <div class="actions">
-            <button class="action" data-action="lock"><svg class="ic"><use href="#i-lock"/></svg><span>Lock</span></button>
-            <button class="action" data-action="sleep" data-confirm="Put your PC to sleep? You can't reach it again until it wakes up."><svg class="ic"><use href="#i-moon"/></svg><span>Sleep</span></button>
-            <button class="action" data-action="restart" data-confirm="Restart your PC? Unsaved work may be lost."><svg class="ic"><use href="#i-restart"/></svg><span>Restart</span></button>
-            <button class="action danger" data-action="shutdown" data-confirm="Shut down your PC? You can't reach it again until it's switched on."><svg class="ic"><use href="#i-power"/></svg><span>Shut down</span></button>
-            <button class="action" data-action="vol-down"><svg class="ic"><use href="#i-vol-down"/></svg><span>Vol −</span></button>
-            <button class="action" data-action="vol-up"><svg class="ic"><use href="#i-vol-up"/></svg><span>Vol +</span></button>
-            <button class="action" data-action="mute"><svg class="ic"><use href="#i-mute"/></svg><span>Mute</span></button>
-            <button class="action" data-action="play-pause"><svg class="ic"><use href="#i-play"/></svg><span>Play</span></button>
-          </div>
-          <button id="alarm-button" class="alarm"><span class="alarm-icon"><svg class="ic"><use href="#i-siren"/></svg></span><span class="alarm-text"><b>Find my laptop</b><small>Plays a loud alarm at full volume</small></span></button>
-
-          <div class="section-head"><h2 class="section-title">Clipboard</h2></div>
-          <div class="card pad clip">
-            <textarea id="clip-text" rows="3" placeholder="Text to send to your PC, or tap “Get from PC”"></textarea>
-            <div class="row">
-              <button id="clip-get" class="btn"><svg class="ic"><use href="#i-download"/></svg>Get from PC</button>
-              <button id="clip-set" class="btn primary"><svg class="ic"><use href="#i-upload"/></svg>Send to PC</button>
+      <section id="tab-home" class="tab stack" data-tab="home">
+        <div id="home-unsupported" class="callout" hidden>Update the app on your PC to get status, quick actions and more.</div>
+        <div id="home-content" class="stack">
+          <section class="win focused">
+            <div class="tb"><span class="t">STATUS.SYS</span><button id="status-refresh" aria-label="Refresh status">↻</button></div>
+            <div class="body">
+              <div class="kpis four">
+                <div class="kpi" id="stat-battery"><span class="l">Battery</span><b class="stat-value">–</b><div class="meter"><span></span></div><span class="stat-note"></span></div>
+                <div class="kpi" id="stat-cpu"><span class="l">CPU</span><b class="stat-value">–</b><div class="meter"><span></span></div><span class="stat-note"></span></div>
+                <div class="kpi" id="stat-memory"><span class="l">Memory</span><b class="stat-value">–</b><div class="meter"><span></span></div><span class="stat-note"></span></div>
+                <div class="kpi" id="stat-disk"><span class="l">Storage</span><b class="stat-value">–</b><div class="meter"><span></span></div><span class="stat-note"></span></div>
+              </div>
             </div>
-          </div>
+          </section>
 
-          <div class="section-head"><h2 class="section-title">Open apps</h2><button id="apps-refresh" class="icon-btn sm" aria-label="Refresh apps"><svg class="ic"><use href="#i-refresh"/></svg></button></div>
-          <ul id="apps-list" class="list card"></ul>
+          <section class="win">
+            <div class="tb"><span class="t">ACTIONS.APP</span></div>
+            <div class="body">
+              <div class="actions">
+                <button class="action" data-action="lock"><span class="g">▣</span><span>Lock</span></button>
+                <button class="action" data-action="sleep" data-confirm="Put your PC to sleep? You can't reach it again until it wakes up."><span class="g">☾</span><span>Sleep</span></button>
+                <button class="action" data-action="restart" data-confirm="Restart your PC? Unsaved work may be lost."><span class="g">↻</span><span>Restart</span></button>
+                <button class="action danger" data-action="shutdown" data-confirm="Shut down your PC? You can't reach it again until it's switched on."><span class="g">⏻</span><span>Shut down</span></button>
+                <button class="action" data-action="vol-down"><span class="g">−</span><span>Vol</span></button>
+                <button class="action" data-action="vol-up"><span class="g">+</span><span>Vol</span></button>
+                <button class="action" data-action="mute"><span class="g">×</span><span>Mute</span></button>
+                <button class="action" data-action="play-pause"><span class="g">▶</span><span>Play</span></button>
+              </div>
+              <div class="toggle-row" id="curtain-row" hidden>
+                <span class="tr-text"><b>Privacy curtain</b><small>Blacks out the PC's own monitor and blocks its keyboard and mouse while you work from here.</small></span>
+                <button id="curtain-toggle" class="switch" role="switch" aria-checked="false" aria-label="Privacy curtain"><span></span></button>
+              </div>
+            </div>
+          </section>
+
+          <section class="win" id="send-win" hidden>
+            <div class="tb"><span class="t">SEND-TO-PC.LNK</span></div>
+            <form id="send-form" class="body">
+              <label class="field" for="send-url">Open a link or file on the PC
+                <input id="send-url" class="input" placeholder="https://… or C:\Users\…\file.pdf" autocomplete="off" inputmode="url">
+              </label>
+              <div class="row">
+                <button class="btn" type="submit">Open on PC ▸</button>
+                <button class="btn ghost" type="button" id="send-print">Print it</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="win">
+            <div class="tb"><span class="t">CLIPBOARD.TXT</span></div>
+            <div class="body">
+              <textarea id="clip-text" class="input" rows="3" placeholder="Text to send to your PC, or tap “Get from PC”"></textarea>
+              <div class="row">
+                <button id="clip-get" class="btn ghost">↓ Get from PC</button>
+                <button id="clip-set" class="btn">↑ Send to PC</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="win">
+            <div class="tb"><span class="t">TASKS.EXE</span><button id="apps-refresh" aria-label="Refresh apps">↻</button></div>
+            <ul id="apps-list" class="rows"></ul>
+          </section>
         </div>
       </section>
 
       <!-- Files -->
-      <section id="tab-files" class="tab" data-tab="files" hidden>
-        <div class="search-row">
-          <div class="search-box">
-            <svg class="ic"><use href="#i-search"/></svg>
-            <input id="file-search" type="search" placeholder="Search your PC" autocomplete="off" enterkeyhint="search">
+      <section id="tab-files" class="tab stack" data-tab="files" hidden>
+        <section class="win focused">
+          <div class="tb"><span class="t">FILES.APP</span></div>
+          <div class="toolbar">
+            <span class="search-box"><input id="file-search" class="input" type="search" placeholder="Search your PC" autocomplete="off" enterkeyhint="search"></span>
+            <label id="upload-label" class="btn" aria-label="Upload files to the PC">↑ Upload<input id="upload-input" type="file" multiple hidden></label>
           </div>
-          <label id="upload-label" class="btn primary icon-only" aria-label="Upload files to the PC">
-            <svg class="ic"><use href="#i-upload"/></svg>
-            <input id="upload-input" type="file" multiple hidden>
-          </label>
-        </div>
-        <div id="search-results" class="card" hidden>
-          <div class="list-head"><span id="search-summary">Searching…</span><span class="spinner sm" id="search-spinner"></span></div>
-          <ul id="search-list" class="files-list"></ul>
-        </div>
-        <div id="browser" class="card">
-          <div class="files-head">
-            <button id="files-up" class="icon-btn sm" aria-label="Up one folder"><svg class="ic"><use href="#i-up"/></svg></button>
-            <div id="files-path" class="files-path">This PC</div>
+          <div id="search-results" hidden>
+            <div class="list-head"><span id="search-summary">Searching…</span><span class="spinner sm" id="search-spinner"></span></div>
+            <ul id="search-list" class="files-list"></ul>
           </div>
-          <ul id="files-list" class="files-list"></ul>
-        </div>
-        <div id="transfers-section" hidden>
-          <h2 class="section-title">Transfers</h2>
-          <ul id="downloads" class="transfers card"></ul>
-        </div>
+          <div id="browser">
+            <div class="files-head">
+              <button id="files-up" class="btn ghost sm" aria-label="Up one folder">↑</button>
+              <div id="files-path" class="files-path mono">This PC</div>
+            </div>
+            <ul id="files-list" class="files-list"></ul>
+          </div>
+        </section>
+        <section id="transfers-section" class="win" hidden>
+          <div class="tb"><span class="t">TRANSFERS.LOG</span></div>
+          <ul id="downloads" class="transfers"></ul>
+        </section>
       </section>
 
       <!-- Assistant -->
-      <section id="tab-ai" class="tab" data-tab="ai" hidden>
-        <div id="ai-off" class="empty-card" hidden>
-          <svg class="ic grad"><use href="#i-sparkle"/></svg>
-          <h3>Turn on the assistant</h3>
-          <p>Open the Remote Desktop app on your PC and paste a Groq API key under <b>AI assistant</b>. It's free at console.groq.com.</p>
+      <section id="tab-ai" class="tab stack" data-tab="ai" hidden>
+        <div id="ai-off" class="win" hidden>
+          <div class="tb"><span class="t">ASSISTANT.AI</span></div>
+          <div class="body">
+            <h2 class="h2">Turn on the assistant</h2>
+            <p>Open the Remote Desktop app on your PC and paste a Groq API key under <b>AI assistant</b>. It's free at console.groq.com.</p>
+          </div>
         </div>
-        <div id="ai-chat" class="chat">
+        <section id="ai-chat" class="win focused chat-win">
+          <div class="tb"><span class="t">ASSISTANT.AI</span><span class="ver">gpt-oss-120b</span><button id="ai-new" aria-label="New conversation">↻</button></div>
+          <div class="toolbar">
+            <div class="seg" id="ai-mode" role="group" aria-label="Mode">
+              <button class="on" data-mode="chat" aria-pressed="true">Chat</button>
+              <button data-mode="agent" aria-pressed="false">⚡ Agent mode</button>
+            </div>
+            <span id="ai-mode-note" class="mono small muted">Answers and quick jobs</span>
+          </div>
           <div id="ai-messages" class="messages">
             <div class="ai-intro">
-              <span class="ai-intro-icon"><svg class="ic"><use href="#i-sparkle"/></svg></span>
-              <h3>Tell your PC what to do</h3>
-              <p>It can find and send files, check the battery, close apps, lock the PC and more. It asks before anything risky.</p>
+              <div class="kicker">Tell your PC what to do</div>
+              <p class="intro-text">It finds and sends files, checks the battery, closes apps and locks the PC. In <b>Agent mode</b> it opens apps, clicks and types on the PC itself. It asks before anything risky.</p>
               <div class="suggestions">
                 <button class="suggestion">Send me my most recent resume</button>
-                <button class="suggestion">What's using my battery?</button>
-                <button class="suggestion">Close all Chrome windows</button>
+                <button class="suggestion">What happened on my PC today?</button>
+                <button class="suggestion" data-agent="1">Open Chrome and search for today's weather</button>
                 <button class="suggestion">Lock my PC</button>
               </div>
             </div>
           </div>
           <form id="ai-form" class="composer">
-            <button type="button" id="ai-new" class="icon-btn sm" aria-label="New conversation"><svg class="ic"><use href="#i-refresh"/></svg></button>
-            <textarea id="ai-input" rows="1" placeholder="Ask your PC…" enterkeyhint="send"></textarea>
-            <button id="ai-send" class="btn primary icon-only" type="submit" aria-label="Send"><svg class="ic"><use href="#i-send"/></svg></button>
+            <button type="button" id="ai-mic" class="btn ghost sq mic" aria-label="Hold to speak">●</button>
+            <textarea id="ai-input" class="input" rows="1" placeholder="Ask your PC…" enterkeyhint="send"></textarea>
+            <button id="ai-stop" class="btn ghost" type="button" hidden>■ Stop</button>
+            <button id="ai-send" class="btn hot sq" type="submit" aria-label="Send">▶</button>
           </form>
-        </div>
+        </section>
       </section>
 
       <!-- Security -->
-      <section id="tab-security" class="tab" data-tab="security" hidden>
-        <div id="security-unsupported" class="empty-card" hidden>
-          <svg class="ic"><use href="#i-warn"/></svg>
-          <p>Update the app on your PC to use alerts and guest links.</p>
-        </div>
-        <div id="security-content">
-          <h2 class="section-title">Alerts</h2>
-          <div class="card pad setting">
-            <span class="setting-icon"><svg class="ic"><use href="#i-bell"/></svg></span>
-            <span class="setting-text"><b>Notify this phone</b><small>When someone connects to your PC or types a wrong password.</small></span>
-            <button id="alerts-toggle" class="switch" role="switch" aria-checked="false" aria-label="Security alerts"><span></span></button>
-          </div>
-          <p id="alerts-note" class="note"></p>
-
-          <h2 class="section-title">Share access</h2>
-          <form id="guest-form" class="card pad guest-form">
-            <label class="field-label" for="guest-label">Who is it for?</label>
-            <input id="guest-label" maxlength="40" placeholder="e.g. Rahul" autocomplete="off">
-            <div class="row">
-              <div class="grow">
-                <label class="field-label" for="guest-hours">Expires after</label>
-                <select id="guest-hours"><option value="1">1 hour</option><option value="24">1 day</option><option value="168">1 week</option></select>
+      <section id="tab-security" class="tab stack" data-tab="security" hidden>
+        <div id="security-unsupported" class="callout" hidden>Update the app on your PC to use alerts and guest links.</div>
+        <div id="security-content" class="stack">
+          <section class="win focused" id="alerts-win">
+            <div class="tb"><span class="t">ALERTS.CFG</span></div>
+            <div class="body">
+              <div class="toggle-row">
+                <span class="tr-text"><b>Notify this phone</b><small id="alerts-what">When someone connects to your PC or types a wrong password.</small></span>
+                <button id="alerts-toggle" class="switch" role="switch" aria-checked="false" aria-label="Security alerts"><span></span></button>
               </div>
-              <div class="grow">
-                <label class="field-label" for="guest-perm">They can</label>
-                <select id="guest-perm"><option value="view">View only</option><option value="control">View and control</option></select>
+              <p id="alerts-note" class="note"></p>
+              <div id="alert-kinds" class="checks" hidden>
+                <label><input type="checkbox" data-alert="wrongpw"> Wrong Windows password</label>
+                <label><input type="checkbox" data-alert="intruder"> Take an intruder photo</label>
+                <label><input type="checkbox" data-alert="usb"> USB drive plugged in</label>
+                <label><input type="checkbox" data-alert="signin"> Someone signs in</label>
+                <label><input type="checkbox" data-alert="installs"> New app installed</label>
+                <label><input type="checkbox" data-alert="limits"> Blocked app closed</label>
               </div>
             </div>
-            <button class="btn primary block" type="submit"><svg class="ic"><use href="#i-link"/></svg>Create link</button>
-          </form>
-          <ul id="guest-list" class="list card"></ul>
+          </section>
 
-          <h2 class="section-title">This PC</h2>
-          <div class="card pad info">
-            <div><span class="muted">Code</span><b id="info-code" class="mono"></b></div>
-            <div><span class="muted">Fingerprint</span><b id="info-fp" class="mono"></b></div>
-          </div>
-          <button id="btn-disconnect" class="btn block danger-outline"><svg class="ic"><use href="#i-power"/></svg>Disconnect</button>
+          <section class="win" id="cam-win" hidden>
+            <div class="tb"><span class="t">CAMERA.CAM</span><span class="ver" id="cam-state">off</span></div>
+            <div class="cam-stage" id="cam-stage">
+              <canvas id="cam-canvas" width="640" height="360"></canvas>
+              <div id="cam-msg" class="cam-msg">Camera is off</div>
+            </div>
+            <div class="toolbar">
+              <button id="cam-live" class="btn">▶ Watch live</button>
+              <button id="cam-snap" class="btn ghost">◉ Photo</button>
+              <select id="cam-pick" class="input" hidden aria-label="Camera"></select>
+            </div>
+            <div class="body">
+              <div class="toggle-row">
+                <span class="tr-text"><b>Motion alarm</b><small>Watches with the camera and sends you a photo when something moves. The camera light stays on.</small></span>
+                <button id="cctv-toggle" class="switch" role="switch" aria-checked="false" aria-label="Motion alarm"><span></span></button>
+              </div>
+              <label class="field" for="cctv-sens">Sensitivity
+                <input id="cctv-sens" type="range" min="1" max="5" value="3">
+              </label>
+            </div>
+          </section>
+
+          <section class="win" id="captures-win" hidden>
+            <div class="tb"><span class="t">CAPTURES.DIR</span><button id="captures-refresh" aria-label="Refresh photos">↻</button></div>
+            <div id="captures" class="captures"></div>
+            <div class="statusbar"><span id="captures-count">0 photos</span><button id="captures-clear" class="linkbtn">Delete all</button></div>
+          </section>
+
+          <section class="win" id="find-win" hidden>
+            <div class="tb"><span class="t">FIND-LAPTOP.MAP</span></div>
+            <div class="body">
+              <div id="locate-out" class="locate-out mono small">Where is the PC right now?</div>
+              <div class="row">
+                <button id="locate-btn" class="btn">◉ Locate</button>
+                <a id="locate-map" class="btn ghost" target="_blank" rel="noopener" hidden>Open map ▸</a>
+                <button id="alarm-button" class="btn hot">⚡ Alarm</button>
+              </div>
+              <div class="toggle-row">
+                <span class="tr-text"><b>Lost mode</b><small>Locks the PC and shows your message on its sign-in screen.</small></span>
+                <button id="lost-toggle" class="switch" role="switch" aria-checked="false" aria-label="Lost mode"><span></span></button>
+              </div>
+              <input id="lost-message" class="input" maxlength="300" placeholder="This laptop is lost. Please call +91 …">
+            </div>
+          </section>
+
+          <section class="win" id="prox-win" hidden>
+            <div class="tb"><span class="t">WALK-AWAY.LCK</span></div>
+            <div class="body">
+              <div class="toggle-row">
+                <span class="tr-text"><b>Lock when my phone leaves</b><small>Uses Bluetooth. The PC locks when your paired phone (with the Android app) moves out of range.</small></span>
+                <button id="prox-toggle" class="switch" role="switch" aria-checked="false" aria-label="Walk-away lock"><span></span></button>
+              </div>
+              <label class="field" for="prox-seconds">Lock after the phone is gone for
+                <select id="prox-seconds" class="input"><option value="30">30 seconds</option><option value="60" selected>1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option></select>
+              </label>
+              <ul id="prox-phones" class="rows"></ul>
+            </div>
+          </section>
+
+          <section class="win" id="activity-win" hidden>
+            <div class="tb"><span class="t">ACTIVITY.LOG</span><button id="activity-refresh" aria-label="Refresh activity">↻</button></div>
+            <ul id="activity-list" class="log"></ul>
+          </section>
+
+          <section class="win">
+            <div class="tb"><span class="t">SHARE.LNK</span></div>
+            <form id="guest-form" class="body">
+              <label class="field" for="guest-label">Who is it for?
+                <input id="guest-label" class="input" maxlength="40" placeholder="e.g. Rahul" autocomplete="off">
+              </label>
+              <div class="row">
+                <label class="field grow" for="guest-hours">Expires after
+                  <select id="guest-hours" class="input"><option value="1">1 hour</option><option value="24">1 day</option><option value="168">1 week</option></select>
+                </label>
+                <label class="field grow" for="guest-perm">They can
+                  <select id="guest-perm" class="input"><option value="view">View only</option><option value="control">View and control</option></select>
+                </label>
+              </div>
+              <button class="btn" type="submit">Create link ▸</button>
+            </form>
+            <ul id="guest-list" class="rows"></ul>
+          </section>
+
+          <section class="win">
+            <div class="tb"><span class="t">THIS-PC.ID</span></div>
+            <div class="body info">
+              <div><span class="kicker">Code</span><b id="info-code" class="mono"></b></div>
+              <div><span class="kicker">Fingerprint</span><b id="info-fp" class="mono"></b></div>
+              <button id="btn-disconnect" class="btn ghost">⏻ Disconnect</button>
+            </div>
+          </section>
         </div>
+      </section>
+
+      <!-- Tools -->
+      <section id="tab-tools" class="tab stack" data-tab="tools" hidden>
+        <div id="tools-unsupported" class="callout" hidden>Update the app on your PC to get the terminal, macros and schedules.</div>
+        <section class="win focused term-win" id="term-win">
+          <div class="tb"><span class="t">TERMINAL.EXE</span><span class="ver" id="term-who">PowerShell</span><button id="term-close" aria-label="Close terminal">×</button></div>
+          <div class="toolbar">
+            <button id="term-open" class="btn">▶ Open</button>
+            <button id="term-open-admin" class="btn ghost">▶ As administrator</button>
+            <button id="term-break" class="btn ghost" hidden>■ Stop command</button>
+          </div>
+          <pre id="term-out" class="term-out" aria-live="polite"></pre>
+          <form id="term-form" class="term-in" hidden>
+            <span id="term-cwd" class="mono">PS&gt;</span>
+            <input id="term-cmd" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" aria-label="Command">
+          </form>
+        </section>
+
+        <section class="win" id="macro-win">
+          <div class="tb"><span class="t">MACROS.APP</span><button id="macro-new" aria-label="New macro">+</button></div>
+          <ul id="macro-list" class="rows"></ul>
+          <div class="body" id="macro-editor" hidden>
+            <label class="field" for="macro-name">Name<input id="macro-name" class="input" maxlength="60" placeholder="Study setup"></label>
+            <ol id="macro-steps" class="steps-edit"></ol>
+            <div class="row wrap">
+              <select id="macro-add-kind" class="input" aria-label="Step type">
+                <option value="open">Open a link, file or app</option>
+                <option value="action">PC action</option>
+                <option value="keys">Keyboard shortcut</option>
+                <option value="text">Type text</option>
+                <option value="wait">Wait</option>
+                <option value="ps">PowerShell command</option>
+              </select>
+              <button id="macro-add" class="btn ghost" type="button">+ Step</button>
+            </div>
+            <div class="row">
+              <button id="macro-cancel" class="btn ghost" type="button">Cancel</button>
+              <button id="macro-save" class="btn" type="button">Save macro</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="win" id="sched-win">
+          <div class="tb"><span class="t">SCHEDULE.CAL</span></div>
+          <ul id="sched-list" class="rows"></ul>
+          <form id="sched-form" class="body">
+            <div class="row">
+              <label class="field grow" for="sched-time">At<input id="sched-time" class="input" type="time" value="23:00" required></label>
+              <label class="field grow" for="sched-action">Do
+                <select id="sched-action" class="input"><option value="lock">Lock</option><option value="sleep">Sleep</option><option value="shutdown">Shut down</option><option value="restart">Restart</option><option value="macro">Run a macro</option></select>
+              </label>
+            </div>
+            <select id="sched-macro" class="input" hidden aria-label="Macro"></select>
+            <div class="days" id="sched-days">
+              <label><input type="checkbox" value="1" checked>Mo</label><label><input type="checkbox" value="2" checked>Tu</label><label><input type="checkbox" value="3" checked>We</label><label><input type="checkbox" value="4" checked>Th</label><label><input type="checkbox" value="5" checked>Fr</label><label><input type="checkbox" value="6" checked>Sa</label><label><input type="checkbox" value="0" checked>Su</label>
+            </div>
+            <button class="btn" type="submit">+ Add schedule</button>
+          </form>
+        </section>
+
+        <section class="win" id="limit-win">
+          <div class="tb"><span class="t">LIMITS.CFG</span></div>
+          <ul id="limit-list" class="rows"></ul>
+          <form id="limit-form" class="body">
+            <label class="field" for="limit-app">Block an app<input id="limit-app" class="input mono" placeholder="game.exe" autocomplete="off" autocapitalize="off" required></label>
+            <div class="row">
+              <label class="field grow" for="limit-from">From<input id="limit-from" class="input" type="time"></label>
+              <label class="field grow" for="limit-to">To<input id="limit-to" class="input" type="time"></label>
+            </div>
+            <p class="note">Leave the times empty to block it all day. It's closed within seconds of opening.</p>
+            <button class="btn" type="submit">+ Block</button>
+          </form>
+        </section>
       </section>
     </div>
 
-    <nav class="tabbar" aria-label="Sections">
-      <button data-go="home" class="active"><svg class="ic"><use href="#i-home"/></svg><span>Home</span></button>
-      <button data-go="screen" id="go-screen"><svg class="ic"><use href="#i-monitor"/></svg><span>Screen</span></button>
-      <button data-go="files"><svg class="ic"><use href="#i-folder"/></svg><span>Files</span></button>
-      <button data-go="ai"><svg class="ic"><use href="#i-sparkle"/></svg><span>Assistant</span></button>
-      <button data-go="security"><svg class="ic"><use href="#i-shield"/></svg><span>Security</span></button>
+    <nav class="dock" aria-label="Sections">
+      <button data-go="home" class="active"><span class="ic"><img src="/px/home.svg" alt=""></span><span>Home</span></button>
+      <button data-go="screen" id="go-screen"><span class="ic"><img src="/px/screen.svg" alt=""></span><span>Screen</span></button>
+      <button data-go="files"><span class="ic"><img src="/px/files.svg" alt=""></span><span>Files</span></button>
+      <button data-go="ai"><span class="ic"><img src="/px/ai.svg" alt=""></span><span>AI</span></button>
+      <button data-go="security"><span class="ic"><img src="/px/shield.svg" alt=""></span><span>Security</span></button>
+      <button data-go="tools" id="go-tools"><span class="ic"><img src="/px/tools.svg" alt=""></span><span>Tools</span></button>
     </nav>
   </main>
 
@@ -291,24 +472,34 @@
       <canvas id="screen"></canvas>
       <div id="touch-fx" class="touch-fx" aria-hidden="true"></div>
       <div id="stage-message" class="stage-message">
-        <div class="radar" aria-hidden="true"><span></span><span></span><span></span><svg class="ic"><use href="#i-monitor"/></svg></div>
-        <p>Waiting for the screen…</p>
+        <div class="boot small"><div class="hd">RD.OS</div><div class="ln"><span class="ok">[ OK ]</span> Secure link open</div><div class="ln">[ .. ] Waiting for the screen</div><div class="bar"><i></i></div></div>
+      </div>
+      <div id="pad" class="pad" hidden aria-label="Game controls">
+        <div class="pad-dpad">
+          <button data-padkey="w" class="up">W</button><button data-padkey="a" class="left">A</button><button data-padkey="s" class="down">S</button><button data-padkey="d" class="right">D</button>
+        </div>
+        <div class="pad-btns">
+          <button data-padkey=" ">Jump</button><button data-padkey="shift">Shift</button><button data-padkey="e">E</button><button data-padkey="ctrl">Ctrl</button><button data-padkey="Escape">Esc</button><button data-padkey="Enter">Enter</button>
+        </div>
+        <div class="pad-arrows">
+          <button data-padkey="ArrowUp" class="up">↑</button><button data-padkey="ArrowLeft" class="left">←</button><button data-padkey="ArrowDown" class="down">↓</button><button data-padkey="ArrowRight" class="right">→</button>
+        </div>
       </div>
     </div>
 
-    <div id="hud" class="hud glass" aria-live="off">
+    <div id="hud" class="hud" aria-live="off">
       <span class="live-dot"></span>
       <span id="hud-name" class="hud-name">PC</span>
-      <span class="hud-sep"></span>
+      <span id="hud-mode" class="hud-stat">PICTURES</span>
       <span id="hud-ping" class="hud-stat">– ms</span>
       <span id="hud-fps" class="hud-stat">0 fps</span>
       <span id="hud-rate" class="hud-stat">0 KB/s</span>
     </div>
 
-    <div id="badge" class="badge glass" hidden></div>
+    <div id="badge" class="badge" hidden></div>
 
-    <div id="keys-panel" class="panel glass keys-panel" hidden>
-      <div class="sheet-handle" aria-hidden="true"></div>
+    <div id="keys-panel" class="panel keys-panel" hidden>
+      <div class="tb"><span class="t">KEYS.PAD</span></div>
       <div class="key-row">
         <button data-key="Escape">Esc</button>
         <button data-key="Tab">Tab</button>
@@ -341,62 +532,75 @@
       </div>
       <div class="key-row scroll-row shortcuts">
         <button data-combo="alt+Tab">Alt+Tab</button>
-        <button data-combo="win+d">Show desktop</button>
+        <button data-combo="win+d">Desktop</button>
         <button data-combo="ctrl+c">Copy</button>
         <button data-combo="ctrl+v">Paste</button>
         <button data-combo="ctrl+z">Undo</button>
-        <button data-combo="ctrl+shift+Escape">Task Manager</button>
-        <button data-combo="win+l">Lock PC</button>
+        <button data-combo="ctrl+shift+Escape">Task Mgr</button>
+        <button data-combo="win+l">Lock</button>
       </div>
     </div>
 
-    <div id="settings-panel" class="panel glass settings-panel" hidden>
-      <div class="sheet-handle" aria-hidden="true"></div>
-      <label for="quality-select" class="field-label">Picture</label>
-      <select id="quality-select">
-        <option value="fast">Fast (lower quality)</option>
-        <option value="balanced" selected>Balanced</option>
-        <option value="sharp">Sharp (needs good signal)</option>
-      </select>
-      <div id="screen-select-wrap" hidden>
-        <label for="screen-select" class="field-label">Monitor</label>
-        <select id="screen-select"></select>
+    <div id="settings-panel" class="panel settings-panel" hidden>
+      <div class="tb"><span class="t">DISPLAY.CFG</span></div>
+      <div class="body">
+        <label class="field" for="stream-mode">Stream
+          <span class="seg" id="stream-mode">
+            <button class="on" data-stream="pictures" aria-pressed="true">Pictures</button>
+            <button data-stream="game" aria-pressed="false">⚡ Game mode</button>
+          </span>
+        </label>
+        <p class="note" id="game-note">Game mode streams real video: much smoother on good Wi-Fi.</p>
+        <label for="quality-select" class="field">Picture
+          <select id="quality-select" class="input">
+            <option value="fast">Fast (lower quality)</option>
+            <option value="balanced" selected>Balanced</option>
+            <option value="sharp">Sharp (needs good signal)</option>
+          </select>
+        </label>
+        <div id="screen-select-wrap" hidden>
+          <label for="screen-select" class="field">Monitor<select id="screen-select" class="input"></select></label>
+        </div>
+        <div class="row wrap">
+          <button id="fit-button" class="btn ghost">Fit to phone</button>
+          <button id="fullscreen-button" class="btn ghost">Full screen</button>
+          <button id="pad-button" class="btn ghost">Game pad</button>
+          <button id="curtain-button" class="btn ghost" hidden>Curtain: off</button>
+        </div>
+        <details class="help">
+          <summary>Touch controls</summary>
+          <ul>
+            <li><b>Tap</b>: click · <b>Double tap</b>: double-click</li>
+            <li><b>Hold</b>, let go: right-click · <b>Hold</b>, move: drag</li>
+            <li><b>One finger</b>: move around when zoomed · <b>Pinch</b>: zoom</li>
+            <li><b>Two fingers</b>: scroll (flick to glide)</li>
+          </ul>
+        </details>
       </div>
-      <div class="row">
-        <button id="fit-button" class="btn">Fit to phone</button>
-        <button id="fullscreen-button" class="btn">Full screen</button>
-      </div>
-      <details class="help">
-        <summary>Touch controls</summary>
-        <ul>
-          <li><b>Tap</b>: click · <b>Double tap</b>: double-click</li>
-          <li><b>Hold</b>, let go: right-click · <b>Hold</b>, move: drag</li>
-          <li><b>One finger</b>: move around when zoomed · <b>Pinch</b>: zoom</li>
-          <li><b>Two fingers</b>: scroll (flick to glide)</li>
-        </ul>
-      </details>
     </div>
 
-    <nav class="toolbar glass" aria-label="Remote controls">
-      <button id="btn-back" aria-label="Back to dashboard"><svg class="ic"><use href="#i-back"/></svg><span>Back</span></button>
-      <button id="btn-keyboard" aria-label="Keyboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h1M10 10h1M14 10h1M18 10h1M7 14h10"/></svg><span>Type</span></button>
-      <button id="btn-keys" aria-label="Special keys"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg><span>Keys</span></button>
-      <button id="btn-cad" aria-label="Send Ctrl Alt Delete"><svg class="ic"><use href="#i-lock"/></svg><span>Ctrl·Alt·Del</span></button>
-      <button id="btn-settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg><span>More</span></button>
+    <nav class="toolbar-bar" aria-label="Remote controls">
+      <button id="btn-back" aria-label="Back to dashboard"><span class="g">◂</span><span>Back</span></button>
+      <button id="btn-keyboard" aria-label="Keyboard"><span class="g">⌨</span><span>Type</span></button>
+      <button id="btn-keys" aria-label="Special keys"><span class="g">▦</span><span>Keys</span></button>
+      <button id="btn-cad" aria-label="Send Ctrl Alt Delete"><span class="g">▣</span><span>C·A·Del</span></button>
+      <button id="btn-settings" aria-label="Settings"><span class="g">⚙</span><span>More</span></button>
     </nav>
 
     <textarea id="kbd-input" class="kbd-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Type on the PC"></textarea>
   </main>
 
   <!-- ===== Dialog & toasts ===== -->
-  <div id="dialog" class="dialog-backdrop" hidden>
-    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
-      <div class="dialog-icon" aria-hidden="true"><svg class="ic"><use id="dialog-icon-use" href="#i-shield"/></svg></div>
-      <h2 id="dialog-title"></h2>
-      <div id="dialog-body"></div>
-      <div class="dialog-actions">
-        <button id="dialog-cancel" class="btn">Cancel</button>
-        <button id="dialog-ok" class="btn primary">OK</button>
+  <div id="dialog" class="scrim" hidden>
+    <div class="win focused modal" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+      <div class="tb"><span class="t" id="dialog-kind">NOTICE.MSG</span></div>
+      <div class="body">
+        <h2 id="dialog-title" class="h2"></h2>
+        <div id="dialog-body"></div>
+        <div class="actions-row">
+          <button id="dialog-cancel" class="btn ghost">Cancel</button>
+          <button id="dialog-ok" class="btn">OK</button>
+        </div>
       </div>
     </div>
   </div>

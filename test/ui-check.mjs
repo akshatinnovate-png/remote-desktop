@@ -126,13 +126,11 @@ try {
   await page.click('[data-action="vol-up"]');
   await waitFor(() => events.some((e) => e.name === 'vol-up'));
 
-  await page.click('#alarm-button');
+  // Privacy curtain (extra feature): asks first, then the switch turns on.
+  await page.click('#curtain-toggle');
   await page.click('#dialog-ok');
-  await waitFor(() => events.some((e) => e.name === 'alarm-start'));
-  await page.waitForSelector('#alarm-button.on');
-  await shot('04-alarm');
-  await page.click('#alarm-button');
-  await waitFor(() => events.some((e) => e.name === 'alarm-stop'));
+  await page.waitForSelector('#curtain-toggle[aria-checked="true"]');
+  await shot('04-curtain');
 
   await page.fill('#clip-text', 'meeting link: https://example.com/call');
   await page.click('#clip-set');
@@ -143,7 +141,7 @@ try {
   await waitFor(() => events.some((e) => e.type === 'close' && e.pid === 101));
 
   // ----- files: browse, search, download, upload -----
-  await page.click('.tabbar [data-go="files"]');
+  await page.click('.dock [data-go="files"]');
   await page.waitForSelector('#files-list button');
   await page.click('#files-list button'); // the shared folder
   await page.waitForFunction(() => [...document.querySelectorAll('#files-list .name b')].some((n) => n.textContent === 'Work'));
@@ -166,7 +164,7 @@ try {
   await shot('06-files');
 
   // ----- assistant -----
-  await page.click('.tabbar [data-go="ai"]');
+  await page.click('.dock [data-go="ai"]');
   await page.waitForSelector('#ai-chat:not([hidden])');
   await shot('07-assistant-empty');
   const [aiDownload] = await Promise.all([
@@ -183,8 +181,45 @@ try {
   await page.waitForTimeout(300);
   await shot('08-assistant');
 
+  // ----- security: activity, find my laptop, camera, alarm -----
+  await page.click('.dock [data-go="security"]');
+  await page.waitForSelector('#activity-list li .k.usb');
+  assert.ok(await page.isChecked('#alert-kinds input[data-alert="usb"]'));
+  assert.ok(!(await page.isChecked('#alert-kinds input[data-alert="installs"]')));
+  await page.click('#locate-btn');
+  await page.waitForFunction(() => document.querySelector('#locate-out').textContent.includes('12.97160'));
+  assert.match(await page.getAttribute('#locate-map', 'href'), /openstreetmap\.org.*12\.9716/);
+  await page.click('#cam-live');
+  await page.waitForSelector('#cam-state:text("live")');
+  await page.waitForSelector('#prox-phones li:has-text("Pixel 8")');
+  await page.click('#alarm-button');
+  await page.click('#dialog-ok');
+  await waitFor(() => events.some((e) => e.name === 'alarm-start'));
+  await page.waitForFunction(() => document.querySelector('#alarm-button').textContent.includes('Stop'));
+  await page.click('#alarm-button');
+  await waitFor(() => events.some((e) => e.name === 'alarm-stop'));
+  await page.waitForTimeout(300);
+  await shot('09a-security-extras');
+
+  // ----- tools: terminal, macros, schedules -----
+  await page.click('.dock [data-go="tools"]');
+  await page.click('#term-open');
+  await page.waitForSelector('#term-form:not([hidden])');
+  await page.fill('#term-cmd', 'Get-Date');
+  await page.press('#term-cmd', 'Enter');
+  await page.waitForFunction(() => document.querySelector('#term-out').textContent.includes('you typed: Get-Date'));
+  await page.waitForFunction(() => document.querySelector('#term-cwd').textContent.includes('C:\\Users\\test'));
+  await page.click('#macro-list button[data-preset]');
+  await page.waitForSelector('#macro-list button[data-run]');
+  await page.click('#macro-list button[data-run]');
+  await page.waitForSelector('.toast:has-text("Macro finished")');
+  await page.waitForSelector('#sched-list li:has-text("23:00")');
+  await page.waitForSelector('#limit-list li:has-text("game.exe")');
+  await page.waitForTimeout(300);
+  await shot('09b-tools');
+
   // ----- security: guest link -----
-  await page.click('.tabbar [data-go="security"]');
+  await page.click('.dock [data-go="security"]');
   await page.fill('#guest-label', 'Rahul');
   await page.selectOption('#guest-hours', '24');
   await page.click('#guest-form button[type="submit"]');
@@ -212,7 +247,7 @@ try {
   await guestCtx.close();
 
   // ----- screen -----
-  await page.click('.tabbar [data-go="screen"]');
+  await page.click('.dock [data-go="screen"]');
   await page.waitForSelector('#viewer-view:not([hidden])');
   await page.waitForSelector('#stage-message[hidden]', { state: 'attached' });
   events.length = 0;

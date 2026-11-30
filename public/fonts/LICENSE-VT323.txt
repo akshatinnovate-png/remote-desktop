@@ -1,0 +1,4 @@
+VT323 — Copyright 2011, The VT323 Project Authors (peter.hull@oikoi.com).
+Inter Tight — Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter).
+Licensed under the SIL Open Font License, Version 1.1 (see LICENSE-Inter.txt for the full text,
+which applies to all three families; JetBrains Mono's notice is in LICENSE-JetBrainsMono.txt).

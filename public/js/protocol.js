@@ -6,7 +6,9 @@ export const PROTOCOL_VERSION = 1;
 export const PBKDF2_ITERATIONS = 310000;
 
 // Plaintext message types inside an encrypted record (first byte).
-export const MSG = Object.freeze({ JSON: 1, FRAME: 2, FILE_CHUNK: 3, FRAME_RECTS: 4 });
+export const MSG = Object.freeze({ JSON: 1, FRAME: 2, FILE_CHUNK: 3, FRAME_RECTS: 4, MEDIA: 5 });
+// Media channels: camera pictures (JPEG) and game-mode video (H.264 Annex B).
+export const MEDIA = Object.freeze({ CAMERA: 1, VIDEO: 2, KEY: 1 });
 
 // Direction byte at the start of every record's IV.
 export const DIR = Object.freeze({ PHONE: 1, AGENT: 2 });
@@ -257,6 +259,15 @@ export function encodeFrameRects({ id, streamW, streamH, rects }) {
   return concat(...parts);
 }
 
+export function encodeMedia(channel, seq, flags, data) {
+  const head = new Uint8Array(7);
+  head[0] = MSG.MEDIA;
+  head[1] = channel;
+  new DataView(head.buffer).setUint32(2, seq >>> 0);
+  head[6] = flags;
+  return concat(head, data);
+}
+
 export function encodeFileChunk(rid, bytes) {
   const head = new Uint8Array(5);
   head[0] = MSG.FILE_CHUNK;
@@ -300,6 +311,10 @@ export function decodeMessage(plain) {
     case MSG.FILE_CHUNK:
       if (p.length < 5) throw new Error('Chunk too short');
       return { type: MSG.FILE_CHUNK, rid: dv.getUint32(1), data: p.subarray(5) };
+    case MSG.MEDIA:
+      // channel u8, seq u32, flags u8, payload
+      if (p.length < 7) throw new Error('Media too short');
+      return { type: MSG.MEDIA, channel: p[1], seq: dv.getUint32(2), flags: p[6], data: p.subarray(7) };
     default:
       throw new Error(`Unknown message type ${p[0]}`);
   }

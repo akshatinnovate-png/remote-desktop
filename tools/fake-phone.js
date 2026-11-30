@@ -3,7 +3,7 @@
 
 import WebSocket from 'ws';
 import { generateIdentity, sign, b64, unb64, bytesEqual } from '../public/js/protocol.js';
-import { generateBoxKey, registerSignedData, openCommand, verifyCommand, sealReply, sealReport, sealFrame, sealStatus } from '../server/device-crypto.js';
+import { generateBoxKey, registerSignedData, openCommand, verifyCommand, sealReply, sealReport, sealFrame, sealStatus, sealEvent } from '../server/device-crypto.js';
 
 const MAX_SKEW_MS = 10 * 60 * 1000;
 
@@ -23,6 +23,11 @@ export class FakePhone {
     this.screenTimer = null;
     this.refuse = false; // pretend Android refuses gestures
     this.statusOnStart = null; // e.g. 'locked': a note sent right after sharing starts
+    this.alerts = []; // alerts the PC sent
+    this.replies = []; // notification replies typed on the PC
+    this.backedUp = []; // photo backups the PC confirmed
+    this.prox = null; // { key, on } for the walk-away lock
+    this.eventAcks = [];
     this.wakes = 0;
   }
 
@@ -48,6 +53,8 @@ export class FakePhone {
           reject(new Error(msg.reason));
         } else if (msg.t === 'cmd') {
           await this.onCommand(msg);
+        } else if (msg.t === 'event-ack') {
+          this.eventAcks.push(msg);
         }
       });
       ws.on('error', reject);
@@ -115,12 +122,41 @@ export class FakePhone {
       case 'wake':
         this.wakes++;
         return reply({ ok: true });
+      case 'alert':
+        this.alerts.push({ title: command.title, body: command.body, photo: command.photo ?? null });
+        return reply({ ok: true });
+      case 'notif-reply':
+        this.replies.push({ key: command.key, text: command.text });
+        return reply({ ok: true });
+      case 'backup-done':
+        this.backedUp.push(command.id);
+        return reply({ ok: true });
+      case 'prox':
+        this.prox = { key: command.key, on: command.on };
+        return reply({ ok: true });
+      case 'ui-tree':
+        return reply({ ok: true, app: 'com.example.chat', nodes: [{ id: 1, text: 'Send', cls: 'Button', click: true, b: [10, 10, 90, 40] }] });
+      case 'ui-act':
+        this.taps.push({ act: command.act, id: command.id, text: command.text });
+        return reply({ ok: true });
       default:
         return reply({ ok: false, error: 'unknown-op' });
     }
   }
 
   // ---------- fake screen sharing ----------
+
+  // Sends an event to the paired PC (notification mirroring, photo backup ...).
+  async sendEvent(event) {
+    const { blob, sig } = await sealEvent({
+      pcBoxPub: this.pc.box,
+      event: { ts: Date.now(), nonce: crypto.randomUUID(), ...event },
+      phoneSignPrivate: this.identity.privateKey,
+    });
+    const id = crypto.randomUUID();
+    this.ws.send(JSON.stringify({ t: 'event', id, blob: b64(blob), sig: b64(sig) }));
+    return id;
+  }
 
   // Sends a status note to the watching PC (as the app does when the screen is off, locked, ...).
   async sendStatus(status) {

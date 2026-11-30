@@ -146,4 +146,27 @@ export async function openReport({ pcBoxPrivate, blob }) {
   return JSON.parse(fromUtf8.decode(await open(key, b.subarray(65))));
 }
 
+// ---------- phone -> PC events (notifications, photo backup), passed on live ----------
+// blob = E.pub || AES-GCM(HKDF(ECDH(E, PC box), salt E.pub, "prd-event-v1"), json);
+// sig = ECDSA(phone sign key, "prd-event-sig-v1" || blob). json has ts and nonce.
+
+export const INFO_EVENT = 'prd-event-v1';
+const LABEL_EVENT_SIG = utf8.encode('prd-event-sig-v1');
+
+export async function sealEvent({ pcBoxPub, event, phoneSignPrivate }) {
+  const eph = await generateBoxKey();
+  const key = await hkdf(await ecdh(eph.privateKey, pcBoxPub), eph.publicRaw, INFO_EVENT);
+  const blob = concat(eph.publicRaw, await seal(key, utf8.encode(JSON.stringify(event))));
+  const sig = await sign(phoneSignPrivate, concat(LABEL_EVENT_SIG, blob));
+  return { blob, sig };
+}
+
+export async function openEvent({ pcBoxPrivate, phoneSignPub, blob, sig }) {
+  const b = toBytes(blob);
+  if (!(await verify(phoneSignPub, toBytes(sig), concat(LABEL_EVENT_SIG, b)))) throw new Error('bad event signature');
+  const ephPub = b.subarray(0, 65);
+  const key = await hkdf(await ecdh(pcBoxPrivate, ephPub), ephPub, INFO_EVENT);
+  return JSON.parse(fromUtf8.decode(await open(key, b.subarray(65))));
+}
+
 export { b64, unb64 };

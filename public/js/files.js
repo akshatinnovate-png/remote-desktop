@@ -56,7 +56,7 @@ export class Files {
   setFeatures(features) {
     this.canSearch = features.includes('search');
     this.canUpload = features.includes('upload');
-    $('file-search').closest('.search-row').hidden = !this.canSearch && !this.canUpload;
+    $('file-search').closest('.toolbar').hidden = !this.canSearch && !this.canUpload;
     $('file-search').closest('.search-box').hidden = !this.canSearch;
     $('upload-label').hidden = !this.canUpload;
   }

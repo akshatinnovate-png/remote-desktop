@@ -39,7 +39,7 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
 };
 
 const MAX_SESSIONS_PER_AGENT = 3;
@@ -84,7 +84,8 @@ export function createAppServer({
   const relayWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   // Phones send screen frames (a JPEG, base64, up to ~700 KB) on this socket.
   const deviceWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
-  const ownerWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 });
+  // PC commands can carry an alert photo (a small JPEG).
+  const ownerWss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
   const allWss = [agentWss, phoneWss, relayWss, deviceWss, ownerWss];
 
   const clientIp = (req) => {

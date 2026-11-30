@@ -155,6 +155,7 @@ export class RemoteSession extends EventTarget {
         this.emit('frame', { id: m.id, streamW: m.streamW, streamH: m.streamH, rects: [{ x: m.x, y: m.y, w: m.w, h: m.h, jpeg: m.jpeg }] });
       } else if (m.type === MSG.FRAME_RECTS) this.emit('frame', m);
       else if (m.type === MSG.FILE_CHUNK) this.emit('filechunk', m);
+      else if (m.type === MSG.MEDIA) this.emit('media', m);
       else this.emit('message', m.body);
     }
   }

@@ -1,6 +1,6 @@
 // Security tab: phone alerts (Web Push) and time-limited guest links.
 
-import { $, el, para, dialog, toast, formatDuration, confirmAction } from './util.js';
+import { $, el, para, dialog, toast, formatDuration, confirmAction, native } from './util.js';
 
 function b64urlToBytes(s) {
   const b = atob(s.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - (s.length % 4)) % 4));
@@ -26,7 +26,7 @@ export class Security {
     this.pc = { code, fingerprint };
     const supported = features.includes('guests');
     $('security-unsupported').hidden = supported;
-    $('security-content').querySelectorAll('.section-title, .setting, #alerts-note, #guest-form, #guest-list').forEach((n) => (n.hidden = !supported));
+    $('security-content').hidden = !supported;
     $('info-code').textContent = code.replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3');
     $('info-fp').textContent = fingerprint;
     this.setSwitch(!!alerts);
@@ -46,6 +46,13 @@ export class Security {
   async toggleAlerts() {
     const on = $('alerts-toggle').getAttribute('aria-checked') === 'true';
     const note = $('alerts-note');
+    if (native) {
+      // In the Android app, alerts come through the app itself once the phone is paired.
+      note.textContent = native.isPaired?.()
+        ? 'This app already gets alerts from your PC directly. Turn them off in the app\'s Settings tab.'
+        : 'Pair this phone with your PC first: open the Remote Desktop app on the PC → Find my phone → Pair, and type the code from the Find tab.';
+      return;
+    }
     if (on) {
       const r = await this.rpc({ t: 'alerts', sub: null });
       if (r.ok) {

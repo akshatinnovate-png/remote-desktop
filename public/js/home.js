@@ -1,12 +1,14 @@
-// Home tab: live status, quick actions, find-my-laptop alarm, clipboard, open apps.
+// Home tab: live status, quick actions, privacy curtain, open-on-PC, clipboard, open apps.
 
-import { $, el, formatSize, formatDuration, toast, confirmAction } from './util.js';
+import { $, el, formatSize, formatDuration, toast, confirmAction, dialog, para } from './util.js';
 
 const STATUS_EVERY_MS = 5000;
 
 export class Home {
-  constructor({ rpc }) {
+  constructor({ rpc, xcall }) {
     this.rpc = rpc;
+    this.xcall = xcall;
+    this.curtain = false;
     this.timer = null;
     this.alarmOn = false;
     this.supported = false;
@@ -17,7 +19,12 @@ export class Home {
         this.action(btn.dataset.action, btn);
       }),
     );
-    $('alarm-button').addEventListener('click', () => this.toggleAlarm());
+    $('curtain-toggle').addEventListener('click', () => this.setCurtain(!this.curtain));
+    $('send-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.openOnPc();
+    });
+    $('send-print').addEventListener('click', () => this.printOnPc());
     $('status-refresh').addEventListener('click', () => this.refreshStatus());
     $('apps-refresh').addEventListener('click', () => this.refreshApps());
     $('clip-get').addEventListener('click', () => this.clipGet());
@@ -28,16 +35,63 @@ export class Home {
     });
   }
 
-  setFeatures(features) {
+  setFeatures(features, ops = []) {
     this.supported = features.includes('actions');
     $('home-unsupported').hidden = this.supported;
     $('home-content').hidden = !this.supported;
+    $('curtain-row').hidden = !ops.includes('curtain');
+    $('curtain-button').hidden = !ops.includes('curtain');
+    $('send-win').hidden = !ops.includes('open');
+  }
+
+  // ---------- privacy curtain ----------
+
+  async setCurtain(on) {
+    if (on) {
+      const ok = await dialog({
+        title: 'Hide the PC\'s screen?',
+        body: [para('Its monitor goes dark and its keyboard and mouse stop working while you\'re connected. You still see everything here.'), para('Someone at the PC can always get control back with Ctrl+Alt+Del. It switches off when you disconnect.', 'muted')],
+        ok: 'Hide screen',
+        icon: 'shield',
+      });
+      if (!ok) return;
+    }
+    const r = await this.xcall('curtain', { on });
+    if (!r.ok) return toast(r.error, 'error');
+    this.curtain = r.on;
+    this.renderCurtain();
+    toast(r.on ? 'The PC\'s screen is hidden' : 'The PC\'s screen is visible again', 'ok', 'CURTAIN');
+  }
+
+  renderCurtain() {
+    $('curtain-toggle').setAttribute('aria-checked', String(this.curtain));
+    $('curtain-button').textContent = `Curtain: ${this.curtain ? 'on' : 'off'}`;
+    $('curtain-button').classList.toggle('on', this.curtain);
+  }
+
+  // ---------- open on PC ----------
+
+  async openOnPc() {
+    let target = $('send-url').value.trim();
+    if (!target) return toast('Paste a link or a file path first.', 'error');
+    if (/^[\w-]+(\.[\w-]+)+(\/|$)/.test(target)) target = `https://${target}`;
+    const r = await this.xcall('open', { target });
+    if (!r.ok) return toast(r.error, 'error');
+    toast('Opened on your PC', 'ok', 'SEND-TO-PC.LNK');
+  }
+
+  async printOnPc() {
+    const path = $('send-url').value.trim();
+    if (!path) return toast('Type the path of a file on the PC (upload it first in Files).', 'error');
+    const r = await this.xcall('print', { path }, 40000);
+    if (!r.ok) return toast(r.error, 'error');
+    toast('Sent to the PC\'s printer', 'ok', 'PRINT');
   }
 
   reset() {
     this.stop();
-    this.alarmOn = false;
-    this.renderAlarm();
+    this.curtain = false;
+    this.renderCurtain();
     $('apps-list').innerHTML = '';
     $('clip-text').value = '';
     for (const id of ['stat-battery', 'stat-cpu', 'stat-memory', 'stat-disk']) this.setStat(id, '–', null, '');
@@ -77,10 +131,6 @@ export class Home {
       const used = 1 - disk.free / disk.total;
       this.setStat('stat-disk', `${formatSize(disk.free)}`, used, `free on ${disk.name}`, used > 0.95 ? 'bad' : used > 0.85 ? 'warn' : '');
     }
-    if (typeof s.alarm === 'boolean' && s.alarm !== this.alarmOn) {
-      this.alarmOn = s.alarm;
-      this.renderAlarm();
-    }
   }
 
   setStat(id, value, fraction, note, tone = '') {
@@ -100,25 +150,9 @@ export class Home {
     btn?.classList.remove('busy');
     if (!r.ok) return toast(r.error || 'That didn\'t work.', 'error');
     const done = { lock: 'PC locked', sleep: 'PC is going to sleep', restart: 'PC is restarting', shutdown: 'PC is shutting down' }[name];
-    if (done) toast(done);
+    if (done) toast(done, 'ok', 'POWER');
     btn?.classList.add('done');
     setTimeout(() => btn?.classList.remove('done'), 700);
-  }
-
-  async toggleAlarm() {
-    const start = !this.alarmOn;
-    if (start && !(await confirmAction('Play a loud alarm on your PC at full volume? It stops by itself after 3 minutes.', 'Sound alarm', true))) return;
-    const r = await this.rpc({ t: 'action', name: start ? 'alarm-start' : 'alarm-stop' });
-    if (!r.ok) return toast(r.error || 'That didn\'t work.', 'error');
-    this.alarmOn = start;
-    this.renderAlarm();
-  }
-
-  renderAlarm() {
-    const b = $('alarm-button');
-    b.classList.toggle('on', this.alarmOn);
-    b.querySelector('b').textContent = this.alarmOn ? 'Alarm is sounding' : 'Find my laptop';
-    b.querySelector('small').textContent = this.alarmOn ? 'Tap to stop' : 'Plays a loud alarm at full volume';
   }
 
   // ---------- clipboard ----------

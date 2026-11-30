@@ -12,8 +12,9 @@ import { deviceCode, normalizeDeviceCode, registerSignedData, ownerSignedData } 
 import { RateLimiter } from './ratelimit.js';
 
 const COMMAND_TIMEOUT_MS = 45_000; // locating can take a while
-const MAX_BLOB = 8 * 1024;
+const MAX_BLOB = 256 * 1024; // commands may carry an alert photo; replies a screen description
 const MAX_FRAME = 700 * 1024; // base64 of one screen JPEG
+const MAX_EVENT = 400 * 1024; // phone -> PC events (notifications, photo backup chunks)
 
 export class DeviceHub {
   constructor({ dataDir, registry, log }) {
@@ -22,6 +23,7 @@ export class DeviceHub {
     this.devices = new Map(); // code -> { ws, signPub, boxPub, name, regNonce, regSig }
     this.waiting = new Map(); // server req id -> { owner, req, timer }
     this.screenViewers = new Map(); // device code -> owner ws currently watching its screen
+    this.subscribers = new Map(); // device code -> Set of owner ws that get its events
     this.cmdLimiter = new RateLimiter({ limit: 60, windowMs: 60_000 });
     this.reportFile = dataDir ? path.join(dataDir, 'reports.json') : null;
     this.reports = new Map(); // code -> { blob, at }
@@ -86,6 +88,19 @@ export class DeviceHub {
         clearTimeout(w.timer);
         this.waiting.delete(msg.req);
         send(w.owner, { t: 'reply', req: w.req, blob: String(msg.blob ?? '').slice(0, MAX_BLOB * 2) });
+      } else if (msg.t === 'event' && code) {
+        // Phone -> its PC: encrypted to the PC and signed by the phone, so only passed along.
+        const blob = String(msg.blob ?? '');
+        const sig = String(msg.sig ?? '');
+        let delivered = 0;
+        if (blob.length <= MAX_EVENT && sig.length <= 200) {
+          for (const owner of this.subscribers.get(code) ?? []) {
+            if (owner.readyState !== WebSocket.OPEN) continue;
+            send(owner, { t: 'event', device: code, blob, sig });
+            delivered++;
+          }
+        }
+        send(ws, { t: 'event-ack', id: msg.id ?? null, delivered });
       } else if (msg.t === 'report' && code) {
         const blob = String(msg.blob ?? '');
         if (blob.length > MAX_BLOB * 2) return;
@@ -162,11 +177,21 @@ export class DeviceHub {
         this.screenViewers.set(device, ws);
       } else if (msg.t === 'unwatch') {
         if (this.screenViewers.get(device) === ws) this.screenViewers.delete(device);
+      } else if (msg.t === 'subscribe') {
+        // Pass this phone's events to this PC. Events are encrypted to the paired PC and
+        // signed by the phone, so subscribing alone reveals nothing.
+        let set = this.subscribers.get(device);
+        if (!set) this.subscribers.set(device, (set = new Set()));
+        if (set.size < 8) set.add(ws);
       }
     });
     ws.on('close', () => {
       clearTimeout(timer);
       for (const [dev, viewer] of this.screenViewers) if (viewer === ws) this.screenViewers.delete(dev);
+      for (const [dev, set] of this.subscribers) {
+        set.delete(ws);
+        if (set.size === 0) this.subscribers.delete(dev);
+      }
     });
     ws.on('error', () => {});
   }

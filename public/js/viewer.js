@@ -72,6 +72,24 @@ export class Viewer {
 
   // ----- drawing -----
 
+  // Game mode: draws one decoded video frame (same zoom, pan and touch handling as pictures).
+  drawVideo(frame, w, h) {
+    let resized = false;
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+      this.canvas.style.width = `${w}px`;
+      this.canvas.style.height = `${h}px`;
+      resized = true;
+    }
+    this.ctx.drawImage(frame, 0, 0, w, h);
+    if (resized) this.fit();
+    if (!this.hasFrame) {
+      this.hasFrame = true;
+      this.onFirstFrame?.();
+    }
+  }
+
   async drawFrame(frame) {
     const { streamW, streamH, rects } = frame;
     let resized = false;

@@ -50,18 +50,20 @@ export function formatDuration(seconds) {
 
 // ---------- dialog ----------
 
-const DIALOG_ICONS = { shield: '#i-shield', warn: '#i-warn', plug: '#i-plug', file: '#i-file', link: '#i-link', power: '#i-power' };
+// Window title per kind of dialog, like a file name on the desktop.
+const DIALOG_KINDS = { shield: 'SECURITY.MSG', warn: 'WARNING.MSG', plug: 'CONNECTION.MSG', file: 'FILE.MSG', link: 'LINK.MSG', power: 'POWER.MSG', photo: 'PHOTO.JPG' };
 
 export function dialog({ title, body, ok = 'OK', cancel = 'Cancel', danger = false, icon: iconName = 'shield' }) {
   return new Promise((resolve) => {
-    $('dialog-icon-use').setAttribute('href', DIALOG_ICONS[iconName] ?? DIALOG_ICONS.shield);
-    document.querySelector('#dialog .dialog').classList.toggle('warn', iconName === 'warn' || danger);
+    $('dialog-kind').textContent = DIALOG_KINDS[iconName] ?? 'NOTICE.MSG';
+    document.querySelector('#dialog .modal').classList.toggle('warn', iconName === 'warn' || danger);
     $('dialog-title').textContent = title;
+    $('dialog-title').hidden = !title;
     const b = $('dialog-body');
     b.innerHTML = '';
     b.append(...(Array.isArray(body) ? body : [body]));
     $('dialog-ok').textContent = ok;
-    $('dialog-ok').className = `btn ${danger ? 'danger' : 'primary'}`;
+    $('dialog-ok').className = `btn ${danger ? 'danger' : ''}`;
     $('dialog-cancel').textContent = cancel ?? '';
     $('dialog-cancel').hidden = cancel === null;
     $('dialog').hidden = false;
@@ -81,9 +83,14 @@ export const confirmAction = (text, okLabel = 'Continue', danger = false) =>
 
 // ---------- toasts ----------
 
-export function toast(text, kind = 'ok') {
+export function toast(text, kind = 'ok', title = null) {
   const t = el('div', `toast ${kind === 'error' ? 'error' : ''}`);
-  t.append(icon(kind === 'error' ? 'warn' : 'check'), el('span', null, text));
+  const head = el('div', 'th');
+  head.append(el('span', null, title ?? (kind === 'error' ? 'ERROR' : 'DONE')), el('span', null, '×'));
+  t.append(head, el('div', 'tbd', text));
+  t.addEventListener('click', () => t.remove());
+  // At most two at a time: the newest replace the oldest.
+  while ($('toasts').children.length >= 2) $('toasts').firstElementChild.remove();
   $('toasts').append(t);
   setTimeout(() => {
     t.classList.add('out');
@@ -111,7 +118,13 @@ export const store = {
   },
 };
 
+// The Android app (one app for everything) shows this page in a WebView and adds a bridge.
+export const native = window.RDNative ?? null;
+
 export function deviceId() {
+  // Inside the Android app the PC knows this phone by its pairing code (alerts go to the app directly).
+  const nativeCode = native?.deviceCode?.();
+  if (nativeCode) return `native:${nativeCode}`;
   let id = store.read('prd.device', null);
   if (!id) {
     id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
