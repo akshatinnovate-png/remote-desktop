@@ -65,7 +65,9 @@ after(async () => {
   await app.close();
 });
 
-function connect(password = PASSWORD) {
+async function connect(password = PASSWORD) {
+  // Sessions closed by the previous test may still be winding down on the server (max 3 per PC).
+  await waitFor(() => (app.agents.get(code)?.sessions.size ?? 0) < 3, 5000);
   const s = new RemoteSession({ wsUrl, code, password });
   const result = new Promise((resolve) => {
     s.addEventListener('identity', (e) => {
