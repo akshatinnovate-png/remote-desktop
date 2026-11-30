@@ -40,6 +40,7 @@ static class Installer
         Sc("failure", AgentService.Name, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/30000");
 
         AllowSoftwareCtrlAltDel();
+        EnableSecurityFeatures();
         CreateStartMenuShortcut();
         StartService();
         Log.Write("[setup] installed");
@@ -143,6 +144,33 @@ static class Installer
     {
         using var key = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", writable: true);
         if (key.GetValue("SoftwareSASGeneration") is not int v || (v & 1) == 0) key.SetValue("SoftwareSASGeneration", 3, RegistryValueKind.DWord);
+    }
+
+    // Intruder photos and find-my-laptop need: Windows to record wrong sign-in passwords
+    // (audit "Logon" failures, event 4625), and camera and location access for desktop apps.
+    static void EnableSecurityFeatures()
+    {
+        try
+        {
+            // The Logon subcategory by GUID, so it works in every Windows language.
+            Run("auditpol", "/set", "/subcategory:{0CCE9215-69AE-11D9-BED3-505054503030}", "/failure:enable");
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"[setup] couldn't turn on sign-in auditing: {ex.Message}");
+        }
+        foreach (var cap in new[] { "webcam", "location" })
+        {
+            try
+            {
+                using var key = Registry.LocalMachine.CreateSubKey($@"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{cap}", writable: true);
+                key.SetValue("Value", "Allow", RegistryValueKind.String);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            {
+                Log.Write($"[setup] couldn't allow {cap}: {ex.Message}");
+            }
+        }
     }
 
     // Stop the PC sleeping or hibernating while plugged in, including with the laptop lid closed.

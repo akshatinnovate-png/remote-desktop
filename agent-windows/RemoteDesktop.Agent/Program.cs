@@ -27,6 +27,12 @@ static class Program
                 case "--agent":
                     AppPaths.UseFileLog("agent");
                     return RunAgent(viaService: true);
+                case "--support":
+                    // Help-a-friend without installing or admin rights.
+                    Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+                    Application.EnableVisualStyles();
+                    Application.Run(new QuickSupportForm(""));
+                    return 0;
                 case "--console":
                     if (!IsAdmin()) return RelaunchAsAdmin(args); // the config folder is admin-only
                     Native.AllocConsole();
@@ -141,7 +147,14 @@ static class Program
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            MessageBox.Show("Remote Desktop needs administrator rights to set up the background service.", "Remote Desktop");
+            // No admin rights: someone may just want help from a friend.
+            var answer = MessageBox.Show("Remote Desktop needs administrator rights to install.\n\nWithout them you can still let a friend help you once from their phone. Do that now?", "Remote Desktop", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (answer == DialogResult.Yes)
+            {
+                Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+                Application.EnableVisualStyles();
+                Application.Run(new QuickSupportForm(""));
+            }
         }
         return 0;
     }

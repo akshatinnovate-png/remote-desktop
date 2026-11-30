@@ -15,6 +15,8 @@ sealed class PhoneScreenForm : Form
     readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
     PhoneLink? _link;
     ScreenSession? _session;
+    PhoneAgent? _agent;
+    static readonly HttpClient AgentHttp = new() { Timeout = TimeSpan.FromSeconds(90) };
     Point? _downAt;
     long _downTicks;
     int _frames;
@@ -59,7 +61,7 @@ sealed class PhoneScreenForm : Form
         var top = new Panel { Dock = DockStyle.Top, Height = LogicalToDeviceUnits(48), BackColor = Theme.Bg, Padding = new Padding(LogicalToDeviceUnits(10), LogicalToDeviceUnits(6), LogicalToDeviceUnits(8), LogicalToDeviceUnits(6)) };
         _status.ForeColor = Theme.Muted;
         _status.Text = "Connecting to the phone…";
-        var wake = new PillButton("☀  Wake screen") { Dock = DockStyle.Right, AutoSize = false, Width = LogicalToDeviceUnits(130) };
+        var wake = new PillButton("☀ Wake screen") { Dock = DockStyle.Right, AutoSize = false, Width = LogicalToDeviceUnits(130) };
         wake.Click += async (_, _) =>
         {
             Flash("Waking the phone's screen…", 3000);
@@ -68,9 +70,53 @@ sealed class PhoneScreenForm : Form
         top.Controls.Add(_status);
         top.Controls.Add(wake);
 
+        // "AI drives the phone": type a task, the PC's assistant does it on the phone.
+        var ai = new Panel { Dock = DockStyle.Bottom, Height = LogicalToDeviceUnits(46), BackColor = Theme.Win2, Padding = new Padding(LogicalToDeviceUnits(6)) };
+        var ask = new TextBox { Dock = DockStyle.Fill, PlaceholderText = config.HasAi ? "Tell the phone what to do… e.g. open WhatsApp and read my last message" : "Add a Groq API key in the PC app to let the AI use the phone" };
+        Theme.StyleTextBox(ask);
+        ask.Enabled = config.HasAi;
+        var go = new PillButton("⚡ Do it", primary: true) { Dock = DockStyle.Right, AutoSize = false, Width = LogicalToDeviceUnits(96), Enabled = config.HasAi };
+        async Task Run()
+        {
+            var text = ask.Text.Trim();
+            if (text.Length == 0 || _session is null) return;
+            go.Enabled = false;
+            ask.Enabled = false;
+            _agent ??= new PhoneAgent(config, AgentHttp, _session);
+            try
+            {
+                Flash("AI: starting…", 60_000);
+                var answer = await _agent.AskAsync(text,
+                    step => { BeginInvoke(() => Flash("AI: " + step, 60_000)); return Task.CompletedTask; },
+                    question => Task.FromResult((bool)Invoke(() => MessageBox.Show(this, question, "The assistant asks", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)),
+                    CancellationToken.None);
+                Flash("AI: " + answer, 15_000);
+                ask.Text = "";
+            }
+            catch (Exception ex) when (ex is AssistantException or HttpRequestException or TaskCanceledException or PhoneException)
+            {
+                Flash("AI: " + ex.Message, 10_000);
+            }
+            finally
+            {
+                go.Enabled = true;
+                ask.Enabled = true;
+            }
+        }
+        go.Click += async (_, _) => await Run();
+        ask.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            await Run();
+        };
+        ai.Controls.Add(ask);
+        ai.Controls.Add(go);
+
         Controls.Add(_view);
         Controls.Add(top);
         Controls.Add(bar);
+        Controls.Add(ai);
 
         _view.MouseDown += (_, e) =>
         {

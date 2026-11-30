@@ -30,6 +30,10 @@
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Design-system fonts (Inter Tight, JetBrains Mono, VT323), drawn with in the app's windows. -->
+    <EmbeddedResource Include="Fonts\*.ttf" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\RemoteDesktop.Core\RemoteDesktop.Core.csproj" />
   </ItemGroup>
 </Project>

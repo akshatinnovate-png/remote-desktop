@@ -3,6 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
@@ -112,6 +113,34 @@ test('phone events: the PC verifies and decrypts them, and its alerts (with a ph
   assert.equal(r.alert.ok, true);
   assert.equal(phone.alerts.at(-1).title, 'Test alert');
   assert.ok(phone.alerts.at(-1).photo.length > 60_000);
+});
+
+test('AI drives the phone: the PC assistant reads the screen and taps (asking first for "Send")', { skip }, async () => {
+  // Fake OpenAI-compatible service: look, then tap element 1 ("Send"), then answer.
+  const ai = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', () => {
+      const msgs = JSON.parse(body).messages;
+      const tools = msgs.filter((m) => m.role === 'tool');
+      const call = (name, args) => ({ role: 'assistant', content: null, tool_calls: [{ id: `c${tools.length}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+      const message = tools.length === 0 ? call('phone_look', {}) : tools.length === 1 ? call('phone_tap', { id: 1 }) : { role: 'assistant', content: 'Sent it.' };
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ choices: [{ message }] }));
+    });
+  });
+  await new Promise((r) => ai.listen(0, '127.0.0.1', r));
+  phone.taps = [];
+  const r = await new Promise((resolve, reject) => {
+    execFile('dotnet', [dll, '--phone', 'agent', '--state', stateFile, '--device', phone.code, '--ai', `http://127.0.0.1:${ai.address().port}`], { timeout: 60_000 }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(`${err.message}\n${stderr}`));
+      resolve(JSON.parse(stdout.split('\n').find((l) => l.startsWith('RESULT ')).slice(7)));
+    });
+  });
+  ai.close();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.answer, 'Sent it.');
+  assert.match(r.asked[0], /Send/);
+  assert.deepEqual(phone.taps.find((t) => t.act), { act: 'click', id: 1, text: undefined });
 });
 
 test('last seen: the PC decrypts the phone\'s stored report', { skip }, async () => {

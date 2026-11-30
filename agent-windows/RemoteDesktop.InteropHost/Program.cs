@@ -281,6 +281,21 @@ static class PhoneCli
                 cfg.Save(opts["state"]);
                 result = new JsonObject { ["ok"] = true, ["code"] = phone.Code, ["name"] = phone.Name };
             }
+            else if (op == "agent")
+            {
+                // The PC's assistant operates the phone (fake AI at --ai).
+                var phone = cfg.Phones.Single(p => p.Code == PhoneLink.NormalizeCode(opts["device"]));
+                cfg.GroqApiKey = "test";
+                cfg.AiBaseUrl = opts["ai"];
+                await using var session = await link.StartScreenAsync(phone, (_, _, _) => { });
+                var steps = new JsonArray();
+                var asked = new JsonArray();
+                using var http = new HttpClient();
+                var agent = new PhoneAgent(cfg, http, session);
+                var answer = await agent.AskAsync("Send the message", s => { steps.Add(s); return Task.CompletedTask; }, q => { asked.Add(q); return Task.FromResult(true); }, CancellationToken.None);
+                await session.StopAsync();
+                result = new JsonObject { ["ok"] = true, ["answer"] = answer, ["steps"] = steps, ["asked"] = asked };
+            }
             else if (op == "events")
             {
                 // Waits for one event from the paired phone, then sends it an alert with a photo.

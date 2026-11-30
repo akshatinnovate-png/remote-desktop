@@ -34,7 +34,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -215,7 +214,7 @@ fun Callout(text: String) {
 
 @Composable
 fun PixelIcon(res: Int, size: Dp = 24.dp, modifier: Modifier = Modifier) =
-    Image(painterResource(res), null, modifier.size(size), filterQuality = FilterQuality.None)
+    Image(painterResource(res), null, modifier.size(size))
 
 /** The desktop: pink field with halftone "planets" on a 7dp dot grid and a few pixel stars. */
 @Composable

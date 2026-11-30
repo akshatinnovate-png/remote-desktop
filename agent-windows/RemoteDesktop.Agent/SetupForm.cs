@@ -75,7 +75,7 @@ sealed class SetupForm : Form
         layout.Controls.Add(Row(_status, copy));
         layout.Controls.Add(Note("Write the code down. Your phone also needs the password. The first time it connects, it shows the fingerprint above: check they match."));
 
-        layout.Controls.Add(Heading("SERVER ADDRESS"));
+        layout.Controls.Add(Heading("SERVER.CFG"));
         Theme.StyleTextBox(_server);
         _server.Width = Px(340);
         _server.Text = _config.ServerUrl;
@@ -87,13 +87,13 @@ sealed class SetupForm : Form
         };
         layout.Controls.Add(Row(_server, saveServer));
 
-        layout.Controls.Add(Heading("PASSWORD"));
+        layout.Controls.Add(Heading("PASSWORD.KEY"));
         _passwordState.AutoSize = true;
         _passwordState.Font = Theme.Font(10f, FontStyle.Bold);
         _password.Click += (_, _) => ChangePassword();
         layout.Controls.Add(Row(_password, _passwordState));
 
-        layout.Controls.Add(Heading("AI ASSISTANT"));
+        layout.Controls.Add(Heading("ASSISTANT.AI"));
         layout.Controls.Add(Note("Lets you tell your PC what to do in plain words from your phone. Paste a Groq API key (free at console.groq.com → API Keys). Requests go from this PC straight to Groq."));
         Theme.StyleTextBox(_groqKey);
         _groqKey.Width = Px(340);
@@ -106,25 +106,29 @@ sealed class SetupForm : Form
         _aiState.Font = Theme.Font(9.5f, FontStyle.Bold);
         layout.Controls.Add(_aiState);
 
-        layout.Controls.Add(Heading("FIND MY PHONE"));
+        layout.Controls.Add(Heading("FIND-PHONE.SYS"));
         layout.Controls.Add(new FindPhonePanel(_config, Px, ContentWidth));
 
-        layout.Controls.Add(Heading("BACKGROUND SERVICE"));
+        layout.Controls.Add(Heading("SERVICE.SYS"));
         layout.Controls.Add(Note("Starts with Windows, so this PC can be reached even when it is locked or nobody is signed in."));
         _install.Click += (_, _) => Busy(DoInstall);
         _uninstall.Click += (_, _) => Busy(DoUninstall);
         layout.Controls.Add(Row(_install, _uninstall));
 
-        layout.Controls.Add(Heading("EXTRAS"));
+        layout.Controls.Add(Heading("EXTRAS.APP"));
         var awake = new PillButton("Keep awake when plugged in");
         awake.Click += (_, _) => Busy(() =>
         {
             Installer.KeepAwakeOnPower();
             MessageBox.Show(this, "Done. While plugged in, this PC will no longer sleep or hibernate, even with the lid closed. You can change this back in Windows power settings.", Text);
         });
+        var help = new PillButton("Get help (one-time code)");
+        help.Click += (_, _) => new QuickSupportForm(_config.ServerUrl).Show(this);
         var logs = new PillButton("Open logs");
         logs.Click += (_, _) => Process.Start(new ProcessStartInfo("explorer.exe", AppPaths.LogDir) { UseShellExecute = true });
         layout.Controls.Add(Row(awake, logs));
+        layout.Controls.Add(Row(help));
+        layout.Controls.Add(Note("Get help: someone you trust controls this PC from their phone until you close that window."));
 
         _timer.Tick += (_, _) => RefreshState();
         _timer.Start();
@@ -158,8 +162,8 @@ sealed class SetupForm : Form
     {
         Text = text,
         AutoSize = true,
-        Font = Theme.Font(8.5f, FontStyle.Bold),
-        ForeColor = Theme.Cyan,
+        Font = Theme.Pixel(18f),
+        ForeColor = Theme.Ink,
         Margin = new Padding(0, Px(16), 0, Px(6)),
     };
 
@@ -392,13 +396,13 @@ sealed class PasswordDialog : Form
             Text = text,
             AutoSize = true,
             FlatStyle = FlatStyle.Flat,
-            BackColor = primary ? Theme.Violet : Color.FromArgb(30, 33, 50),
-            ForeColor = Color.White,
-            Font = Theme.Font(10f, FontStyle.Bold),
+            BackColor = primary ? Theme.Hot : Theme.Paper,
+            ForeColor = Theme.Ink,
+            Font = Theme.Mono(10f),
             Padding = new Padding(14, 4, 14, 4),
             Cursor = Cursors.Hand,
         };
-        b.FlatAppearance.BorderSize = primary ? 0 : 1;
+        b.FlatAppearance.BorderSize = 2;
         b.FlatAppearance.BorderColor = Theme.CardBorder;
         return b;
     }

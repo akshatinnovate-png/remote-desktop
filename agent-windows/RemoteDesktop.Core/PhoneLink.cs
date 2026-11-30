@@ -23,6 +23,10 @@ public sealed class ScreenSession(PhoneLink link, PairedPhone phone) : IAsyncDis
     public Task<JsonObject> GlobalAsync(string key) => link.CommandAsync(phone, "global", new JsonObject { ["key"] = key });
     // Turns the phone's display on (the lock screen stays; unlock by tapping the PIN on the picture).
     public Task<JsonObject> WakeAsync() => link.CommandAsync(phone, "wake");
+    // For the assistant: what's on the phone's screen ({ app, w, h, nodes: [{ id, text, desc, cls, click, edit, b }] }).
+    public Task<JsonObject> UiTreeAsync() => link.CommandAsync(phone, "ui-tree");
+    // act: click | type | scroll | back | home | recents | notifications | open; plus id, text, dir, app.
+    public Task<JsonObject> UiActAsync(JsonObject action) => link.CommandAsync(phone, "ui-act", action);
 
     public async Task StopAsync()
     {

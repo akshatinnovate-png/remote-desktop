@@ -138,7 +138,7 @@ sealed class FindPhonePanel : FlowLayoutPanel
             var ring = new PillButton("Ring", primary: true) { Danger = true };
             var stop = new PillButton("Stop");
             var locate = new PillButton("Locate");
-            var screen = new PillButton("📱  View and control screen", primary: true);
+            var screen = new PillButton("▶ View and control screen", primary: true);
             _map.Enabled = false;
             var unpair = new LinkLabel { Text = "Unpair", AutoSize = true, LinkColor = Theme.Muted, ActiveLinkColor = Theme.Danger, Margin = new Padding(3, px(10), 3, 3) };
             ring.Click += async (_, _) => await Run("ring", ring);
@@ -277,7 +277,7 @@ static class Prompt
         var input = new TextBox { Width = form.LogicalToDeviceUnits(300), PlaceholderText = placeholder, CharacterCasing = CharacterCasing.Upper };
         Theme.StyleTextBox(input);
         input.Font = Theme.Mono(13f);
-        var ok = new Button { Text = "Pair", AutoSize = true, DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = Theme.Violet, ForeColor = Color.White };
+        var ok = new Button { Text = "Pair", AutoSize = true, DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = Theme.Hot, ForeColor = Theme.Ink };
         ok.FlatAppearance.BorderSize = 0;
         var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat, BackColor = Theme.Card, ForeColor = Theme.Text };
         form.AcceptButton = ok;

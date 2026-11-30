@@ -5,56 +5,95 @@ using System.Runtime.InteropServices;
 
 namespace RemoteDesktop.Agent;
 
-// Dark, gradient look shared with the phone app.
+// PoshanSetu + ReachGrid design system (theme "poshansetu"), shared with the phone apps:
+// a retro desktop OS. Grey windows with ink borders and hard offset shadows on pink,
+// Inter Tight for text, JetBrains Mono for data and buttons, VT323 for window titles.
+// Square corners, no gradients, no soft shadows.
 static class Theme
 {
-    public static readonly Color Bg = Color.FromArgb(10, 12, 20);
-    public static readonly Color Card = Color.FromArgb(20, 23, 36);
-    public static readonly Color CardBorder = Color.FromArgb(40, 44, 64);
-    public static readonly Color Input = Color.FromArgb(14, 16, 26);
-    public static readonly Color Text = Color.FromArgb(242, 244, 251);
-    public static readonly Color Muted = Color.FromArgb(154, 163, 187);
-    public static readonly Color Blue = Color.FromArgb(91, 140, 255);
-    public static readonly Color Violet = Color.FromArgb(155, 92, 255);
-    public static readonly Color Cyan = Color.FromArgb(34, 211, 238);
-    public static readonly Color Ok = Color.FromArgb(52, 226, 160);
-    public static readonly Color Warn = Color.FromArgb(255, 191, 71);
-    public static readonly Color Danger = Color.FromArgb(255, 93, 115);
+    public static readonly Color Ink = Color.FromArgb(0x1f, 0x1b, 0x1d);
+    public static readonly Color Ink2 = Color.FromArgb(0x3a, 0x32, 0x36);
+    public static readonly Color Paper = Color.White;
+    public static readonly Color Win = Color.FromArgb(0xec, 0xec, 0xec);
+    public static readonly Color Win2 = Color.FromArgb(0xdc, 0xdc, 0xdc);
+    public static readonly Color Pink = Color.FromArgb(0xf3, 0x87, 0x9f);
+    public static readonly Color Pink2 = Color.FromArgb(0xf6, 0xa3, 0xb7);
+    public static readonly Color Hot = Color.FromArgb(0xe9, 0x4f, 0xbf);
+    public static readonly Color Sky = Color.FromArgb(0xd3, 0xe8, 0xfb);
+    public static readonly Color TintPink = Color.FromArgb(0xff, 0xf4, 0xfa);
 
-    public static Font Font(float size, FontStyle style = FontStyle.Regular) => new("Segoe UI", size, style);
-    public static Font Mono(float size, FontStyle style = FontStyle.Regular) => new("Consolas", size, style);
+    // Names used by the forms.
+    public static readonly Color Bg = Win;
+    public static readonly Color Card = Paper;
+    public static readonly Color CardBorder = Ink;
+    public static readonly Color Input = Paper;
+    public static readonly Color Text = Ink;
+    public static readonly Color Muted = Color.FromArgb(0x6d, 0x62, 0x66);
+    public static readonly Color Blue = Hot;
+    public static readonly Color Violet = Hot;
+    public static readonly Color Cyan = Ink2;
+    public static readonly Color Ok = Color.FromArgb(0x1f, 0x7d, 0x5b);
+    public static readonly Color Warn = Color.FromArgb(0xb8, 0x65, 0x1a);
+    public static readonly Color Danger = Color.FromArgb(0xc8, 0x10, 0x2e);
 
-    public static LinearGradientBrush AccentBrush(RectangleF r, float angle = 0f)
+    // ---------- fonts (embedded, from the design system) ----------
+
+    static readonly PrivateFontCollection Fonts = new();
+    static readonly Dictionary<string, FontFamily> Families = [];
+
+    [DllImport("gdi32.dll")]
+    static extern IntPtr AddFontMemResourceEx(IntPtr pbFont, uint cbFont, IntPtr pdv, ref uint pcFonts);
+
+    static Theme()
     {
-        var b = new LinearGradientBrush(r.Width < 1 ? new RectangleF(r.X, r.Y, 1, Math.Max(1, r.Height)) : r, Blue, Cyan, angle);
-        b.InterpolationColors = new ColorBlend
+        foreach (var name in new[] { "inter_tight_regular", "inter_tight_bold", "inter_tight_extrabold", "jetbrains_mono_regular", "jetbrains_mono_bold", "vt323_regular" })
         {
-            Colors = [Blue, Violet, Cyan],
-            Positions = [0f, 0.55f, 1f],
-        };
-        return b;
+            try
+            {
+                using var s = typeof(Theme).Assembly.GetManifestResourceStream($"RemoteDesktop.Agent.Fonts.{name}.ttf");
+                if (s is null) continue;
+                var bytes = new byte[s.Length];
+                s.ReadExactly(bytes);
+                var mem = Marshal.AllocCoTaskMem(bytes.Length); // kept for the life of the app
+                Marshal.Copy(bytes, 0, mem, bytes.Length);
+                Fonts.AddMemoryFont(mem, bytes.Length);
+                uint count = 0;
+                AddFontMemResourceEx(mem, (uint)bytes.Length, IntPtr.Zero, ref count); // so TextRenderer (GDI) can use it too
+            }
+            catch (Exception)
+            {
+                // fall back to system fonts
+            }
+        }
+        foreach (var f in Fonts.Families) Families[f.Name] = f;
     }
+
+    static Font Make(string family, string fallback, float size, FontStyle style) =>
+        Families.TryGetValue(family, out var f) && f.IsStyleAvailable(style) ? new Font(f, size, style) : new Font(fallback, size, style);
+
+    public static Font Font(float size, FontStyle style = FontStyle.Regular) => Make("Inter Tight", "Segoe UI", size, style);
+    public static Font Mono(float size, FontStyle style = FontStyle.Regular) => Make("JetBrains Mono", "Consolas", size, style);
+    public static Font Pixel(float size) => Make("VT323", "Consolas", size, FontStyle.Regular);
+
+    // Kept for older callers: a flat brush (the design has no gradients).
+    public static LinearGradientBrush AccentBrush(RectangleF r, float angle = 0f) =>
+        new(r.Width < 1 ? new RectangleF(r.X, r.Y, 1, Math.Max(1, r.Height)) : r, Hot, Hot, angle);
 
     public static GraphicsPath Rounded(RectangleF r, float radius)
     {
-        var d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
         var p = new GraphicsPath();
-        p.AddArc(r.X, r.Y, d, d, 180, 90);
-        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
+        p.AddRectangle(r); // square corners everywhere
         return p;
     }
 
     public static void Smooth(Graphics g)
     {
-        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.SmoothingMode = SmoothingMode.None;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
     }
 
-    // Dark title bar on Windows 10 (20H1+) and 11.
+    // Ink title bar on Windows 10 (20H1+) and 11, like the design's windows.
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
 
@@ -64,6 +103,8 @@ static class Theme
         {
             var on = 1;
             if (DwmSetWindowAttribute(hwnd, 20, ref on, sizeof(int)) != 0) DwmSetWindowAttribute(hwnd, 19, ref on, sizeof(int));
+            var ink = 0x1d1b1f; // COLORREF is 0x00BBGGRR
+            DwmSetWindowAttribute(hwnd, 35, ref ink, sizeof(int)); // caption colour (Windows 11)
         }
         catch (DllNotFoundException)
         {
@@ -75,14 +116,41 @@ static class Theme
 
     public static void StyleTextBox(TextBox t)
     {
-        t.BackColor = Input;
-        t.ForeColor = Text;
+        t.BackColor = Paper;
+        t.ForeColor = Ink;
         t.BorderStyle = BorderStyle.FixedSingle;
-        t.Font = Font(11f);
+        t.Font = Font(11.5f);
+    }
+
+    /// Hard offset shadow + 2px ink border around a rectangle.
+    public static void Frame(Graphics g, Rectangle r, int shadow, Color fill)
+    {
+        using (var sh = new SolidBrush(Ink)) g.FillRectangle(sh, r.X + shadow, r.Y + shadow, r.Width, r.Height);
+        using (var b = new SolidBrush(fill)) g.FillRectangle(b, r);
+        using var pen = new Pen(Ink, 2f) { Alignment = PenAlignment.Inset };
+        g.DrawRectangle(pen, r);
+    }
+
+    /// The pink desktop with a halftone dot screen (7px pitch).
+    public static void Desk(Graphics g, Rectangle r, int pitch)
+    {
+        using (var pink = new SolidBrush(Pink)) g.FillRectangle(pink, r);
+        using var dot = new SolidBrush(Color.FromArgb(150, 0x2a, 0x20, 0x24));
+        var size = Math.Max(1, pitch / 5f);
+        for (float y = r.Top + pitch / 2f; y < r.Bottom; y += pitch)
+            for (float x = r.Left + pitch / 2f; x < r.Right; x += pitch)
+            {
+                // Dots grow towards the bottom-right corner: a "planet" in halftone.
+                var d = Math.Sqrt(Math.Pow((x - r.Right) / r.Width, 2) + Math.Pow((y - r.Bottom) / (double)(r.Height * 2.2), 2));
+                var v = Math.Max(0, 1 - d / 0.85);
+                var s = size + (float)(v * pitch * 0.55);
+                g.FillRectangle(dot, x - s / 2, y - s / 2, s, s);
+            }
     }
 }
 
-// Rounded button: gradient when primary, dark glass otherwise.
+// Square button from the design system: ink (normal), hot pink (primary) or red (danger),
+// mono label, hard offset shadow that disappears when pressed.
 sealed class PillButton : Control
 {
     bool _hover;
@@ -98,7 +166,7 @@ sealed class PillButton : Control
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint |
                  ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
         BackColor = Color.Transparent;
-        Font = Theme.Font(10.5f, FontStyle.Bold);
+        Font = Theme.Mono(10f);
         Cursor = Cursors.Hand;
         TabStop = true;
         Margin = new Padding(0, 0, 10, 0);
@@ -108,7 +176,7 @@ sealed class PillButton : Control
     public override Size GetPreferredSize(Size proposed)
     {
         var s = TextRenderer.MeasureText(Text, Font);
-        return new Size(s.Width + LogicalToDeviceUnits(36), s.Height + LogicalToDeviceUnits(18));
+        return new Size(s.Width + LogicalToDeviceUnits(32), s.Height + LogicalToDeviceUnits(20));
     }
 
     protected override void OnTextChanged(EventArgs e)
@@ -146,50 +214,39 @@ sealed class PillButton : Control
     {
         var g = e.Graphics;
         Theme.Smooth(g);
-        var r = new RectangleF(1, 1, Width - 3, Height - 3);
-        if (_down) r.Inflate(-1.5f, -1.5f);
-        using var path = Theme.Rounded(r, r.Height / 2);
-
-        if (Primary && Enabled)
+        var sh = LogicalToDeviceUnits(3);
+        var r = new Rectangle(0, 0, Width - sh - 1, Height - sh - 1);
+        if (_down) r.Offset(sh, sh);
+        Color fill, text;
+        if (!Enabled) (fill, text) = (Theme.Win2, Theme.Muted);
+        else if (Danger) (fill, text) = (Theme.Danger, Color.White);
+        else if (Primary) (fill, text) = (_hover ? Color.FromArgb(0xff, 0x3e, 0xa5) : Theme.Hot, Theme.Ink);
+        else (fill, text) = (_hover ? Theme.Sky : Theme.Paper, Theme.Ink);
+        if (_down || !Enabled)
         {
-            using var brush = Theme.AccentBrush(r, 0f);
-            if (Danger)
-            {
-                brush.InterpolationColors = new ColorBlend { Colors = [Theme.Danger, Color.FromArgb(255, 138, 76)], Positions = [0f, 1f] };
-            }
-            g.FillPath(brush, path);
-            if (_hover)
-            {
-                using var glow = new SolidBrush(Color.FromArgb(40, Color.White));
-                g.FillPath(glow, path);
-            }
+            using var b = new SolidBrush(fill);
+            g.FillRectangle(b, r);
+            using var pen = new Pen(Theme.Ink, 2f) { Alignment = PenAlignment.Inset };
+            g.DrawRectangle(pen, r);
         }
         else
         {
-            using var fill = new SolidBrush(_hover && Enabled ? Color.FromArgb(44, 48, 70) : Color.FromArgb(30, 33, 50));
-            using var pen = new Pen(Theme.CardBorder, 1f);
-            g.FillPath(fill, path);
-            g.DrawPath(pen, path);
+            Theme.Frame(g, r, sh, fill);
         }
         if (Focused && ShowFocusCues)
         {
-            using var focus = new Pen(Theme.Cyan, 2f);
-            g.DrawPath(focus, path);
+            using var focus = new Pen(Theme.Hot, 3f);
+            g.DrawRectangle(focus, r.X - 1, r.Y - 1, r.Width + 2, r.Height + 2);
         }
-
-        var color = !Enabled ? Color.FromArgb(110, 116, 136) : Primary ? Color.White : Danger ? Theme.Danger : Theme.Text;
-        TextRenderer.DrawText(g, Text, Font, Rectangle.Round(r), color, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        TextRenderer.DrawText(g, Text, Font, r, text, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
     }
 }
 
-// Gradient header band with the app name.
+// Ink menu bar with the hot brand mark over a strip of the pink halftone desktop.
 sealed class HeaderPanel : Panel
 {
-    readonly Image? _icon;
-
     public HeaderPanel(Image? icon)
     {
-        _icon = icon;
         DoubleBuffered = true;
         Dock = DockStyle.Top;
         Height = LogicalToDeviceUnits(104);
@@ -200,32 +257,28 @@ sealed class HeaderPanel : Panel
     {
         var g = e.Graphics;
         Theme.Smooth(g);
-        var r = new RectangleF(0, 0, Width, Height);
-        using (var brush = Theme.AccentBrush(r, 15f)) g.FillRectangle(brush, r);
-        // soft glow blobs
-        using (var glow = new GraphicsPath())
-        {
-            glow.AddEllipse(Width * 0.55f, -Height * 0.8f, Width * 0.7f, Height * 2f);
-            using var pg = new PathGradientBrush(glow) { CenterColor = Color.FromArgb(90, 255, 255, 255), SurroundColors = [Color.FromArgb(0, 255, 255, 255)] };
-            g.FillPath(pg, glow);
-        }
-        // fade into the window background
-        using (var fade = new LinearGradientBrush(new RectangleF(0, Height - 30, Width, 31), Color.FromArgb(0, Theme.Bg), Theme.Bg, 90f))
-            g.FillRectangle(fade, 0, Height - 30, Width, 31);
-
-        var pad = LogicalToDeviceUnits(24);
-        var iconSize = LogicalToDeviceUnits(52);
-        var top = (Height - iconSize) / 2 - LogicalToDeviceUnits(6);
-        if (_icon is not null) g.DrawImage(_icon, pad, top, iconSize, iconSize);
-        using var title = Theme.Font(18f, FontStyle.Bold);
-        using var sub = Theme.Font(10f);
-        var x = pad + iconSize + LogicalToDeviceUnits(14);
-        TextRenderer.DrawText(g, "Remote Desktop", title, new Point(x, top - LogicalToDeviceUnits(2)), Color.White);
-        TextRenderer.DrawText(g, "Control this PC from your phone", sub, new Point(x + LogicalToDeviceUnits(2), top + LogicalToDeviceUnits(32)), Color.FromArgb(225, 255, 255, 255));
+        var bar = LogicalToDeviceUnits(58);
+        Theme.Desk(g, new Rectangle(0, bar, Width, Height - bar), LogicalToDeviceUnits(7));
+        using (var ink = new SolidBrush(Theme.Ink)) g.FillRectangle(ink, 0, 0, Width, bar);
+        using (var line = new SolidBrush(Theme.Ink)) g.FillRectangle(line, 0, Height - LogicalToDeviceUnits(2), Width, LogicalToDeviceUnits(2));
+        var pad = LogicalToDeviceUnits(20);
+        var mark = LogicalToDeviceUnits(18);
+        var my = (bar - mark) / 2;
+        using (var pink = new SolidBrush(Theme.Pink)) g.FillRectangle(pink, pad + 4, my + 4, mark, mark);
+        using (var hot = new SolidBrush(Theme.Hot)) g.FillRectangle(hot, pad, my, mark, mark);
+        using var title = Theme.Pixel(26f);
+        using var sub = Theme.Mono(8.5f);
+        var x = pad + mark + LogicalToDeviceUnits(16);
+        TextRenderer.DrawText(g, "REMOTE DESKTOP", title, new Rectangle(x, 0, Width - x, bar), Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        var tag = "CONTROL THIS PC FROM YOUR PHONE";
+        var ts = TextRenderer.MeasureText(tag, sub);
+        var tr = new Rectangle(pad, bar + LogicalToDeviceUnits(12), ts.Width + LogicalToDeviceUnits(14), ts.Height + LogicalToDeviceUnits(8));
+        Theme.Frame(g, tr, LogicalToDeviceUnits(3), Theme.Paper);
+        TextRenderer.DrawText(g, tag, sub, tr, Theme.Ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
     }
 }
 
-// Card showing the code in big gradient digits plus the fingerprint.
+// A window with an ink title bar ("PC-CODE.ID") showing the code in big mono digits.
 sealed class CodeCard : Panel
 {
     string _code = "";
@@ -250,30 +303,21 @@ sealed class CodeCard : Panel
     {
         var g = e.Graphics;
         Theme.Smooth(g);
-        var r = new RectangleF(1, 1, Width - 3, Height - 3);
-        using (var path = Theme.Rounded(r, LogicalToDeviceUnits(18)))
-        {
-            using var fill = new SolidBrush(Theme.Card);
-            g.FillPath(fill, path);
-            using var border = new Pen(Theme.AccentBrush(r, 0f), 1.6f);
-            g.DrawPath(border, path);
-        }
-        var pad = LogicalToDeviceUnits(22);
-        using var label = Theme.Font(8.5f, FontStyle.Bold);
-        TextRenderer.DrawText(g, "YOUR PC CODE", label, new Point(pad, LogicalToDeviceUnits(16)), Theme.Cyan);
-
-        using var big = Theme.Mono(34f, FontStyle.Bold);
-        var codeRect = new RectangleF(pad - 4, LogicalToDeviceUnits(36), Width - pad * 2, LogicalToDeviceUnits(62));
-        using (var brush = Theme.AccentBrush(codeRect, 0f))
-        using (var fmt = new StringFormat { LineAlignment = StringAlignment.Center })
-            g.DrawString(_code, big, brush, codeRect, fmt);
-
-        using var mono = Theme.Mono(10.5f);
-        TextRenderer.DrawText(g, $"Fingerprint  {_fingerprint}", mono, new Point(pad, Height - LogicalToDeviceUnits(36)), Theme.Muted);
+        var sh = LogicalToDeviceUnits(6);
+        var r = new Rectangle(0, 0, Width - sh - 1, Height - sh - 1);
+        Theme.Frame(g, r, sh, Theme.Paper);
+        var tb = LogicalToDeviceUnits(28);
+        using (var ink = new SolidBrush(Theme.Ink)) g.FillRectangle(ink, r.X, r.Y, r.Width, tb);
+        using var pixel = Theme.Pixel(17f);
+        TextRenderer.DrawText(g, "PC-CODE.ID", pixel, new Rectangle(r.X + LogicalToDeviceUnits(10), r.Y, r.Width, tb), Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        using var big = Theme.Mono(32f, FontStyle.Bold);
+        TextRenderer.DrawText(g, _code, big, new Rectangle(r.X + LogicalToDeviceUnits(16), r.Y + tb + LogicalToDeviceUnits(6), r.Width, LogicalToDeviceUnits(64)), Theme.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        using var mono = Theme.Mono(9.5f);
+        TextRenderer.DrawText(g, $"FINGERPRINT  {_fingerprint}", mono, new Point(r.X + LogicalToDeviceUnits(18), r.Bottom - LogicalToDeviceUnits(30)), Theme.Muted);
     }
 }
 
-// Rounded status pill with a coloured dot.
+// Status tag: square coloured pip and mono text in a bordered chip.
 sealed class StatusPill : Control
 {
     Color _color = Theme.Muted;
@@ -282,7 +326,7 @@ sealed class StatusPill : Control
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
         BackColor = Color.Transparent;
-        Font = Theme.Font(10.5f, FontStyle.Bold);
+        Font = Theme.Mono(10f, FontStyle.Bold);
         Margin = new Padding(0, 0, 0, 6);
     }
 
@@ -291,8 +335,8 @@ sealed class StatusPill : Control
         if (Text == text && _color == color) return;
         Text = text;
         _color = color;
-        var s = TextRenderer.MeasureText(text, Font);
-        Size = new Size(s.Width + LogicalToDeviceUnits(46), s.Height + LogicalToDeviceUnits(16));
+        var s = TextRenderer.MeasureText(text.ToUpperInvariant(), Font);
+        Size = new Size(s.Width + LogicalToDeviceUnits(44), s.Height + LogicalToDeviceUnits(16));
         Invalidate();
     }
 
@@ -300,19 +344,12 @@ sealed class StatusPill : Control
     {
         var g = e.Graphics;
         Theme.Smooth(g);
-        var r = new RectangleF(1, 1, Width - 3, Height - 3);
-        using (var path = Theme.Rounded(r, r.Height / 2))
-        {
-            using var fill = new SolidBrush(Color.FromArgb(38, _color));
-            using var pen = new Pen(Color.FromArgb(110, _color), 1f);
-            g.FillPath(fill, path);
-            g.DrawPath(pen, path);
-        }
+        var sh = LogicalToDeviceUnits(3);
+        var r = new Rectangle(0, 0, Width - sh - 1, Height - sh - 1);
+        Theme.Frame(g, r, sh, Theme.Paper);
         var dot = LogicalToDeviceUnits(10);
-        var dx = LogicalToDeviceUnits(14);
-        var dy = (Height - dot) / 2f;
-        using (var glow = new SolidBrush(Color.FromArgb(70, _color))) g.FillEllipse(glow, dx - 4, dy - 4, dot + 8, dot + 8);
-        using (var b = new SolidBrush(_color)) g.FillEllipse(b, dx, dy, dot, dot);
-        TextRenderer.DrawText(g, Text, Font, new Rectangle(dx + dot + LogicalToDeviceUnits(10), 0, Width, Height), Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        var dx = LogicalToDeviceUnits(12);
+        using (var b = new SolidBrush(_color)) g.FillRectangle(b, dx, (r.Height - dot) / 2, dot, dot);
+        TextRenderer.DrawText(g, Text.ToUpperInvariant(), Font, new Rectangle(dx + dot + LogicalToDeviceUnits(8), 0, Width, r.Height), Theme.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
     }
 }
