@@ -77,6 +77,12 @@ paired) `idKey` isn't its PC's key. Before pairing it only accepts `pair`.
 | `swipe` | `x1`, `y1`, `x2`, `y2`, `ms` | `{ok}` |
 | `global` | `key`: back, home, recents, notifications, lock | `{ok}` |
 | `wake` | | `{ok}`: display on for ~30 s (the lock screen stays) |
+| `alert` | `title`, `body`, `photo` (base64 JPEG, optional), `pc` | `{ok}`: shown as a notification |
+| `notif-reply` | `key`, `text` | `{ok}` or `refused` (that notification can't be answered any more) |
+| `backup-done` | `id` | `{ok}`: the PC saved a backed-up photo |
+| `prox` | `key` (16 bytes, base64), `on` | `{ok}`: walk-away lock beacon |
+| `ui-tree` | | `{ok, app, w, h, nodes:[{id,cls,text?,desc?,click?,edit?,scroll?,checked?,b}]}` or `no-screen` |
+| `ui-act` | `act`: click / type / scroll / back / home / recents / notifications / open, plus `id`, `text`, `dir`, `app` | `{ok}` or `refused` |
 
 Errors: `{ok:false, error:"bad-signature"|"stale"|"not-paired"|"unknown-op"|"refused"}`
 (`refused`: Android rejected the gesture or button, e.g. screen sharing was switched off).
@@ -105,3 +111,24 @@ capture (banking apps, password fields) appear black.
    connection drops or after 15 minutes, and the user can stop it from the notification
    that shows the whole time it is shared.
 
+
+## Events (phone → PC)
+
+The phone can also send to its PC: `{"t":"event","id","blob","sig"}` on its socket, where
+`blob = E.pub ‖ AES-GCM(HKDF(ECDH(E, PC box key), salt E.pub, "prd-event-v1"), json)` and
+`sig = ECDSA(phone sign key, "prd-event-sig-v1" ‖ blob)`; `json` has `ts` and `nonce`.
+The PC's agent subscribes with `{"t":"subscribe","device"}`; the server passes
+`{"t":"event","device","blob","sig"}` to subscribed PCs and answers the phone
+`{"t":"event-ack","id","delivered"}`. The PC checks the signature, the time (10 minutes) and
+the nonce. Events:
+
+- `{"type":"notif","app","title","text","key","reply"}`: a notification (shown on the PC; reply with `notif-reply`).
+- `{"type":"backup-start","id","name","size"}`, `{"type":"backup-chunk","id","idx","data"}` (≤ 192 KB, base64),
+  `{"type":"backup-end","id","chunks"}`: a photo for `Pictures\Phone backup`; the PC confirms with `backup-done`.
+
+## Walk-away lock
+
+With `prox` on, the phone broadcasts Bluetooth LE manufacturer data (company `0xFFFF`) of
+8 bytes: `HMAC-SHA256(key, "prd-prox" ‖ window)[0..8]`, `window = unix seconds / 30` as 8
+bytes big-endian. The PC accepts the current window ±1, and locks itself when a phone it
+had seen is gone for the chosen time.

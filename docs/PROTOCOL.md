@@ -102,6 +102,7 @@ First byte is the type:
 | 2 | Frame | `id u32, streamW u16, streamH u16, x u16, y u16, w u16, h u16`, then JPEG bytes (all big-endian) |
 | 3 | File chunk | `rid u32`, then raw bytes |
 | 4 | Frame (changed areas) | `id u32, streamW u16, streamH u16, count u16`, then per rectangle `x u16, y u16, w u16, h u16, len u32` and `len` JPEG bytes |
+| 5 | Media | `channel u8, seq u32, flags u8`, then the payload: channel 1 = a camera JPEG, channel 2 = one H.264 access unit (Annex B; flags bit 0 = key frame, which carries SPS/PPS) |
 
 A frame's JPEG covers the rectangle `(x, y, w, h)` of a `streamW × streamH` image
 of the current monitor. Type 4 carries only the rectangles that changed since the
@@ -170,3 +171,42 @@ Security alerts: the PC sends `{"t":"notify","sub","title","body"}` on its contr
 the server delivers it with Web Push (VAPID) and answers `{"t":"notify-gone","endpoint"}`
 when a subscription has expired. `GET /api/push-key` returns the VAPID public key.
 
+
+### Extra features (owner only, Windows app 0.7+)
+
+`welcome` lists the supported operations in `ops`. The phone calls one with
+`{"t":"x","rid","op","args":{…}}` and gets `{"t":"x","rid","op","ok":true,…reply}` or
+`{"t":"x","rid","op","ok":false,"error":"…"}`. Long-running ones push
+`{"t":"xs","op",…}` messages. The PC may ask a yes/no question with
+`{"t":"x-ask","cid","title","text"}`; the phone answers `{"t":"ai-confirm","cid","ok"}`.
+
+| op | args → reply |
+|---|---|
+| `curtain` | `{on}` → `{on}`: black cover on the PC's monitors (left out of capture) and local input blocked; off when the phone disconnects |
+| `open` / `print` | `{target}` (http(s) URL or path) / `{path}`; run as the signed-in user |
+| `keyx` | `{key, down}` hold or release a key (game pad); `{key:"*release"}` releases all |
+| `term-start` | `{admin}` → `{id}`; output arrives as `xs` `{op:"term",id,data}`, `{done,cwd}` after each command, `{exit}` |
+| `term-in` / `term-break` / `term-stop` | `{id, cmd}` / `{id}` → `{id}` (fresh shell) / `{id}` |
+| `macro-list` | → `{macros, running, presets}` |
+| `macro-save` / `macro-delete` | `{macro:{id?,name,steps:[{kind:"action"\|"open"\|"ps"\|"keys"\|"text"\|"wait",…}]}}` / `{id}` |
+| `macro-run` / `macro-cancel` | `{id}` → `{run}`; `xs` `{op:"macro",run,done,error?}` when finished / `{run}` |
+| `sched-list` | → `{schedules:[{id,name,time,days,action,macro,enabled}], limits:[{id,app,from,to}]}` |
+| `sched-save` / `sched-delete` | `{schedule}` / `{id}` |
+| `limit-save` / `limit-delete` | `{limit:{app,from?,to?}}` / `{id}` |
+| `activity` | `{count}` → `{events:[{at,kind,text}], alerts:{usb,signin,installs,limits,intruder,wrongpw}}` |
+| `alert-settings` | `{usb?,signin?,…}` → `{alerts}` |
+| `cam-list` | → `{cameras:[{id,name}], cctv, sensitivity}` |
+| `cam-start` / `cam-stop` | `{id?, fps}` → `{w,h}`; pictures arrive as media channel 1 |
+| `cam-snap` | → `{id, jpeg}` (base64) |
+| `cctv` | `{on, sensitivity 1–5}` → `{on}`: motion alarm, photo + alert on movement |
+| `captures` / `capture-get` / `capture-delete` | → `{items:[{id,kind,at,size}]}` / `{id}` → `{jpeg}` / `{id\|"all"}` |
+| `locate` | → `{lat,lon,acc,source,at,city?,note?}` (Windows location, else the internet connection's area) |
+| `lost` | `{on, message, alarm}` → `{on}`: locks and shows the message on the sign-in screen |
+| `video-start` | `{screen,maxW,fps,kbps}` → `{w,h,codec,fps}`; H.264 on media channel 2; the phone sends `{"t":"vack","seq"}` as it decodes |
+| `video-stop` / `video-key` | stop / ask for a key frame |
+| `prox` / `phones` | `{on?, seconds?}` → `{prox}` / → `{linked, prox, phones:[{code,name,near,seen,rssi}]}` |
+| `ui-snapshot` | → `{text}`: the screen as the assistant sees it |
+
+Assistant: `{"t":"ai","rid","text","agent":true}` lets it operate the screen (UI Automation
+tools); `{"t":"ai-voice","rid","audio":<base64>,"mime","agent"?}` transcribes first (Whisper on
+Groq) and answers `{"t":"ai-heard","rid","text"}`; `{"t":"ai-stop"}` stops the current answer.

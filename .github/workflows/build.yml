@@ -83,11 +83,11 @@ jobs:
           VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: ${{ inputs.release_version || '0.0.0-dev' }}
         run: ./gradlew --no-daemon :app:assembleRelease
-      - run: cp android/app/build/outputs/apk/release/app-release.apk PhoneFinder.apk
+      - run: cp android/app/build/outputs/apk/release/app-release.apk RemoteDesktop.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: PhoneFinder-android
-          path: PhoneFinder.apk
+          name: RemoteDesktop-android
+          path: RemoteDesktop.apk
           if-no-files-found: error
 
   release:
@@ -113,7 +113,7 @@ jobs:
             echo
             echo "SHA-256 of RemoteDesktop.exe: \`$(sha256sum dist/RemoteDesktop-windows/RemoteDesktop.exe | cut -d' ' -f1)\`"
             echo
-            echo "SHA-256 of PhoneFinder.apk: \`$(sha256sum dist/PhoneFinder-android/PhoneFinder.apk | cut -d' ' -f1)\`"
+            echo "SHA-256 of RemoteDesktop.apk: \`$(sha256sum dist/RemoteDesktop-android/RemoteDesktop.apk | cut -d' ' -f1)\`"
           } >> notes.md
-          gh release create "$TAG" dist/RemoteDesktop-windows/RemoteDesktop.exe dist/PhoneFinder-android/PhoneFinder.apk \
+          gh release create "$TAG" dist/RemoteDesktop-windows/RemoteDesktop.exe dist/RemoteDesktop-android/RemoteDesktop.apk \
             --target "$GITHUB_SHA" --title "Remote Desktop $TAG" --notes-file notes.md --prerelease

@@ -16,7 +16,8 @@ The PC must be switched on and connected to the internet.
 | Connection server | Working, tested |
 | Phone web app | Working, tested against the mock PC and the C# agent core |
 | Windows app | Working on a real PC (screen, input, lock screen, files) |
-| Android Phone Finder | Built in CI; not yet tested on a real phone |
+| Android app (My PC, Find, Settings) | Built in CI; find-my-phone and screen sharing tested on a real phone, 0.7 features not yet |
+| 0.7 features (camera, game mode, agent mode, Bluetooth) | Pass automated tests; not yet tested on real hardware |
 | Mock PC (for testing without Windows) | Working |
 
 ## How it works
@@ -41,11 +42,15 @@ Full details: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 | Tab | Features |
 |---|---|
-| **Home** | Live battery, CPU, memory and storage · lock, sleep, restart, shut down · volume and media keys · **Find my laptop** alarm (full volume, unmuted, can't be turned down for 3 minutes) · shared clipboard · open apps, with a Close button |
-| **Screen** | See and control the PC, including the lock screen and sign-in screen |
+| **Home** | Live battery, CPU, memory and storage · lock, sleep, restart, shut down · volume and media keys · **privacy curtain** (the PC's own monitor goes dark and its keyboard and mouse stop while you work) · open a link or print a file on the PC · shared clipboard · open apps, with a Close button |
+| **Screen** | See and control the PC, including the lock screen and sign-in screen · **game mode** (H.264 video, up to 60 fps) with an on-screen game pad |
 | **Files** | Search the whole PC by name in seconds · browse and download · upload from the phone |
-| **Assistant** | Ask in plain words ("send me my latest resume", "what's using my battery?"). Runs on the PC with Groq (`openai/gpt-oss-120b`); asks before anything risky |
-| **Security** | Phone notifications when someone connects or types a wrong password · time-limited guest links (view only, or view and control) you can turn off any time |
+| **AI** | Ask in plain words, or hold the mic and talk. **Agent mode** opens apps, clicks and types on the PC itself. Runs on the PC with Groq (`openai/gpt-oss-120b`, Whisper for speech); asks before anything risky |
+| **Security** | Alerts (connections, wrong passwords, USB drives, sign-ins, new apps) · camera live view and **motion alarm** · **intruder photo** on a wrong Windows password · **find my laptop**: location, alarm, lost-mode message on the sign-in screen · walk-away lock (Android app, Bluetooth) · activity log · time-limited guest links |
+| **Tools** | PowerShell terminal (as you or as administrator) · one-tap **macros** · schedules ("lock at 23:00") · app limits ("no games after 21:00") |
+
+Someone else's PC: run `RemoteDesktop.exe` there without installing and click **Get help** for a
+one-time code and password (gone when they close the window).
 
 ## Phone controls
 
@@ -61,7 +66,7 @@ Full details: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 The toolbar has a keyboard, special keys (Ctrl, Alt, Win, arrows, F-keys, shortcuts),
 a file browser, Ctrl+Alt+Del, picture quality and monitor choice.
-On Android and iPhone you can "Add to Home Screen" to use it like an app.
+On Android, the Remote Desktop app includes all of this. On iPhone you can "Add to Home Screen" to use it like an app.
 
 ## Try it locally (no Windows needed)
 
@@ -104,28 +109,27 @@ JavaScript. Build that first with
 
 `test:ui` drives the phone page in a headless Chromium and needs Playwright installed.
 
-## Find my phone (Android)
+## Android app
 
-Lost your phone? The **Phone Finder** app (`PhoneFinder.apk` on the Releases page) lets
-your PC make it ring at full volume (even on silent or locked) and see where it is,
-including where it was last seen if it has gone offline.
+**Remote Desktop for Android** (`RemoteDesktop.apk` on the Releases page) is one app for
+everything. It installs over the older Phone Finder app and keeps its pairing.
 
-1. Install `PhoneFinder.apk` on the phone, enter your server address, tap **Turn on
-   protection**, and fix anything red in the checklist (location "Allow all the time",
-   no battery restrictions).
+- **My PC**: the same remote-desktop page, with downloads saved to the phone, hold-to-talk,
+  and **Share → Remote Desktop** from any app (open a link on the PC, send it a file).
+- **Find**: your PC can make the phone ring at full volume (even on silent or locked), see where
+  it is (and where it was last seen), and send it alerts with intruder or motion photos.
+- **Settings**: show this phone's notifications on the PC (with reply), back up new photos to the
+  PC over Wi-Fi, the walk-away lock, and screen sharing.
+
+1. Install `RemoteDesktop.apk`, enter your server address and tap **Start**. Fix anything red
+   in the Find tab's checklist (location "Allow all the time", no battery restrictions).
 2. On the PC, open Remote Desktop → **Find my phone** → **Pair a phone**, and type the
-   12-character code the phone shows.
-3. From then on: **Ring**, **Stop**, **Locate**, **Map**.
+   12-character code from the Find tab.
 
-Android doesn't let any app switch location on remotely; if it's off, you get the last
-position the phone knew.
-
-**See the phone's screen on the PC (optional, Android 11+):** on the phone, open Settings →
-Accessibility → **Phone Finder screen sharing** → On. Then click **View screen** next to the
-phone in the PC app. There is no "Start now" prompt each time, but Android limits this kind
-of capture to a few pictures a second, so it's a live view rather than smooth video. Click
-to tap, drag to swipe, scroll with the wheel, and use Back / Home / Apps / Alerts. The phone
-shows a notification with **Stop sharing** while it's being viewed.
+**Screen sharing and AI control (optional, Android 11+):** Settings → Accessibility →
+**Remote Desktop screen sharing** → On. Then click **View and control screen** next to the
+phone in the PC app: click to tap, drag to swipe, or type a task in the AI box ("open WhatsApp
+and read my last message") and the PC's assistant does it on the phone.
 
 Details: [docs/FIND-MY-PHONE.md](docs/FIND-MY-PHONE.md).
 
@@ -207,7 +211,7 @@ server/        connection server (Node.js)
 public/        phone web app (HTML/CSS/JS, no build step)
 public/js/protocol.js   encryption + message format, shared by everything
 agent-windows/ Windows app (C#): Core = protocol, Agent = Windows service + setup window
-android/       Phone Finder app (Kotlin): findcore = protocol (plain Kotlin), app = Android
+android/       Android app (Kotlin): findcore = protocol (plain Kotlin), app = Android
 tools/         reference PC agent logic + mock PC for testing
 docs/          protocol spec
 test/          automated tests
