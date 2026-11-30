@@ -88,6 +88,41 @@ class FindCoreTest {
         override fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int) = !refuse
         override fun global(key: String): Boolean { globals.add(key); return !refuse }
         override fun wake() = !refuse
+        val alerts = mutableListOf<String>()
+        var proxKey: ByteArray? = null
+        override fun alert(title: String, body: String, photo: ByteArray?) { alerts.add("$title|${photo?.size ?: 0}") }
+        override fun notifReply(key: String, text: String) = key == "k1"
+        override fun backupDone(id: String) {}
+        override fun proximity(key: ByteArray, on: Boolean) { proxKey = key }
+        override fun uiTree(): JSONObject? = JSONObject().put("nodes", 1)
+        override fun uiAct(action: JSONObject) = action.optString("act") == "click"
+    }
+
+    @Test
+    fun opensJavaScriptEventsAndMakesReadableOnes() {
+        val ev = v.getJSONObject("event")
+        val pcBox = Crypto.privateFromPkcs8(bytes(pc, "boxPrivate"))
+        val js = FindProtocol.openEvent(pcBox, bytes(device, "signPub"), bytes(ev, "blob"), bytes(ev, "sig"))
+        assertEquals("Call me", js.getString("text"))
+        val signKey = Crypto.privateFromPkcs8(bytes(device, "signPrivate"))
+        val (blob, sig) = FindProtocol.sealEvent(bytes(pc, "boxPub"), JSONObject().put("type", "notif").put("text", "hi"), signKey)
+        val mine = FindProtocol.openEvent(pcBox, bytes(device, "signPub"), blob, sig)
+        assertEquals("hi", mine.getString("text"))
+        assertTrue(mine.getString("nonce").isNotEmpty())
+        kotlin.test.assertFailsWith<IllegalArgumentException> { FindProtocol.openEvent(pcBox, bytes(device, "signPub"), blob, ByteArray(64)) }
+    }
+
+    @Test
+    fun proximityTokenMatchesKnownValue() {
+        // Same as the PC (C# PhoneHub.Token): HMAC-SHA256(key, "prd-prox" || window).
+        val key = ByteArray(16) { it.toByte() }
+        val t = FindProtocol.proximityToken(key, 58_000_000L)
+        assertEquals(8, t.size)
+        assertContentEquals(t, FindProtocol.proximityToken(key, 58_000_000L))
+        assertFalse(t.contentEquals(FindProtocol.proximityToken(key, 58_000_001L)))
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply { init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256")) }
+        val msg = "prd-prox".toByteArray() + java.nio.ByteBuffer.allocate(8).putLong(58_000_000L).array()
+        assertContentEquals(mac.doFinal(msg).copyOf(8), t)
     }
 
     @Test
@@ -121,6 +156,14 @@ class FindCoreTest {
         assertEquals(listOf(0.4 to 0.6), tapActions.taps)
         assertEquals(listOf("home"), tapActions.globals)
         assertEquals(true, run(tapActions, cmd("wake", JSONObject())).getBoolean("ok"))
+        val alerted = FakeActions()
+        assertEquals(true, run(alerted, cmd("alert", JSONObject().put("title", "Intruder").put("body", "x").put("photo", Crypto.b64(ByteArray(300))))).getBoolean("ok"))
+        assertEquals(listOf("Intruder|300"), alerted.alerts)
+        assertEquals(true, run(alerted, cmd("notif-reply", JSONObject().put("key", "k1").put("text", "ok"))).getBoolean("ok"))
+        assertEquals("refused", run(alerted, cmd("notif-reply", JSONObject().put("key", "gone").put("text", "ok"))).getString("error"))
+        assertEquals(true, run(alerted, cmd("prox", JSONObject().put("key", Crypto.b64(ByteArray(16))).put("on", true))).getBoolean("ok"))
+        assertEquals(16, alerted.proxKey?.size)
+        assertEquals(1, run(alerted, cmd("ui-tree", JSONObject())).getInt("nodes"))
         val refusing = FakeActions().apply { refuse = true }
         assertEquals("refused", run(refusing, cmd("tap", JSONObject().put("x", 0.1).put("y", 0.1))).getString("error"))
     }

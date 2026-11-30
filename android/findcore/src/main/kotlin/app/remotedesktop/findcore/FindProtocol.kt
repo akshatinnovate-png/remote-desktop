@@ -64,6 +64,41 @@ object FindProtocol {
         return ephPub + Crypto.seal(key, Crypto.utf8(report.toString()))
     }
 
+    /**
+     * An event for the paired PC (a notification, a photo-backup piece): encrypted to the PC's
+     * box key and signed by this phone, so the server can't read or forge it. Adds ts and nonce.
+     * Returns (blob, sig).
+     */
+    fun sealEvent(pcBoxPub: ByteArray, event: JSONObject, signKey: PrivateKey): Pair<ByteArray, ByteArray> {
+        event.put("ts", System.currentTimeMillis()).put("nonce", Crypto.b64(Crypto.randomBytes(12)))
+        val eph = Crypto.generateKeyPair()
+        val ephPub = Crypto.rawPublic(eph.public)
+        val key = Crypto.hkdf(Crypto.ecdh(eph.private, pcBoxPub), ephPub, "prd-event-v1")
+        val blob = ephPub + Crypto.seal(key, Crypto.utf8(event.toString()))
+        return blob to Crypto.sign(signKey, Crypto.concat(Crypto.ascii("prd-event-sig-v1"), blob))
+    }
+
+    /** PC side of [sealEvent] (used by tests). Throws if the signature is wrong. */
+    fun openEvent(pcBoxPrivate: PrivateKey, phoneSignPub: ByteArray, blob: ByteArray, sig: ByteArray): JSONObject {
+        require(Crypto.verify(phoneSignPub, sig, Crypto.concat(Crypto.ascii("prd-event-sig-v1"), blob))) { "bad event signature" }
+        val ephPub = blob.copyOfRange(0, 65)
+        val key = Crypto.hkdf(Crypto.ecdh(pcBoxPrivate, ephPub), ephPub, "prd-event-v1")
+        return JSONObject(String(Crypto.open(key, blob.copyOfRange(65, blob.size)), Charsets.UTF_8))
+    }
+
+    /**
+     * Walk-away lock: the 8 bytes this phone broadcasts over Bluetooth in 30-second window
+     * [window] = unix seconds / 30. HMAC-SHA256(key, "prd-prox" || window as 8 bytes, big-endian).
+     */
+    fun proximityToken(key: ByteArray, window: Long): ByteArray {
+        val msg = ByteArray(16)
+        Crypto.ascii("prd-prox").copyInto(msg)
+        for (i in 0 until 8) msg[8 + i] = (window ushr (56 - 8 * i)).toByte()
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(msg).copyOf(8)
+    }
+
     fun openReport(pcBoxPrivate: PrivateKey, blob: ByteArray): JSONObject {
         val ephPub = blob.copyOfRange(0, 65)
         val key = Crypto.hkdf(Crypto.ecdh(pcBoxPrivate, ephPub), ephPub, "prd-report-v1")

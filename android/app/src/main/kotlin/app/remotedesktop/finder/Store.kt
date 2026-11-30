@@ -41,6 +41,30 @@ class Store(context: Context) {
             }.apply()
         }
 
+    /** Show this phone's notifications on the PC (also needs notification access). */
+    var mirrorNotifications: Boolean
+        get() = prefs.getBoolean("mirror", false)
+        set(v) = prefs.edit().putBoolean("mirror", v).apply()
+
+    /** Copy new photos to the PC while on Wi-Fi. */
+    var photoBackup: Boolean
+        get() = prefs.getBoolean("backup", false)
+        set(v) = prefs.edit().putBoolean("backup", v).apply()
+
+    /** Photos taken after this (ms) still need backing up. */
+    var backupSince: Long
+        get() = prefs.getLong("backup.since", 0)
+        set(v) = prefs.edit().putLong("backup.since", v).apply()
+
+    /** Walk-away lock: the secret from the PC and whether it wants the beacon on. */
+    var proxKey: ByteArray?
+        get() = prefs.getString("prox.key", null)?.let { Crypto.unb64(it) }
+        set(v) = prefs.edit().putString("prox.key", v?.let { Crypto.b64(it) }).apply()
+
+    var proxOn: Boolean
+        get() = prefs.getBoolean("prox.on", false)
+        set(v) = prefs.edit().putBoolean("prox.on", v).apply()
+
     var lastFix: JSONObject?
         get() = prefs.getString("fix", null)?.let { JSONObject(it) }
         set(v) = prefs.edit().putString("fix", v?.toString()).apply()

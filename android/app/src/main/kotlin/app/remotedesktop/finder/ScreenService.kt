@@ -11,7 +11,13 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.view.Display
 import android.view.WindowManager
+import android.content.Intent
+import android.graphics.Rect
+import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.annotation.RequiresApi
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executor
@@ -198,6 +204,90 @@ class ScreenService : AccessibilityService() {
             else -> return false
         }
         return performGlobalAction(action)
+    }
+
+    // ---------- the PC's assistant ("AI drives the phone") ----------
+
+    private val nodes = HashMap<Int, AccessibilityNodeInfo>()
+
+    /** The current screen as a numbered list of what can be read or touched. */
+    @Synchronized
+    fun uiTree(): JSONObject? {
+        nodes.clear()
+        val root = rootInActiveWindow ?: return JSONObject().put("app", "").put("nodes", JSONArray()).put("note", "no readable window (locked or screen off)")
+        val list = JSONArray()
+        val rect = Rect()
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (list.length() >= 200 || depth > 40) return
+            if (!n.isVisibleToUser) return
+            val text = n.text?.toString()?.trim().orEmpty()
+            val desc = n.contentDescription?.toString()?.trim().orEmpty()
+            val useful = n.isClickable || n.isEditable || n.isScrollable || n.isCheckable || text.isNotEmpty() || desc.isNotEmpty()
+            if (useful) {
+                val id = list.length() + 1
+                nodes[id] = n
+                n.getBoundsInScreen(rect)
+                val o = JSONObject().put("id", id).put("cls", n.className?.toString()?.substringAfterLast('.') ?: "")
+                if (text.isNotEmpty()) o.put("text", text.take(120))
+                if (desc.isNotEmpty() && desc != text) o.put("desc", desc.take(120))
+                if (n.isClickable) o.put("click", true)
+                if (n.isEditable) o.put("edit", true)
+                if (n.isScrollable) o.put("scroll", true)
+                if (n.isCheckable) o.put("checked", n.isChecked)
+                o.put("b", JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom)))
+                list.put(o)
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, depth + 1) }
+        }
+        walk(root, 0)
+        val (w, h) = realSize()
+        return JSONObject().put("app", root.packageName?.toString() ?: "").put("w", w).put("h", h).put("nodes", list)
+    }
+
+    /** act: click | type | scroll | back | home | recents | notifications | open (app name). */
+    @Synchronized
+    fun uiAct(a: JSONObject): Boolean {
+        val node = nodes[a.optInt("id", -1)]
+        return when (a.optString("act")) {
+            "click" -> node != null && (clickable(node)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true || tapNode(node))
+            "type" -> {
+                val target = node ?: findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+                val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, a.optString("text")) }
+                target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }
+            "scroll" -> {
+                val down = a.optString("dir", "down") != "up"
+                val target = node ?: return swipe(0.5, if (down) 0.7 else 0.3, 0.5, if (down) 0.3 else 0.7, 300)
+                generateSequence(target) { it.parent }.firstOrNull { it.isScrollable }
+                    ?.performAction(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) ?: false
+            }
+            "back", "home", "recents", "notifications" -> global(a.optString("act"))
+            "open" -> openApp(a.optString("app"))
+            else -> false
+        }
+    }
+
+    private fun clickable(n: AccessibilityNodeInfo) = generateSequence(n) { it.parent }.firstOrNull { it.isClickable }
+
+    private fun tapNode(n: AccessibilityNodeInfo): Boolean {
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        val (w, h) = realSize()
+        if (r.isEmpty || w == 0 || h == 0) return false
+        return tap(r.exactCenterX().toDouble() / w, r.exactCenterY().toDouble() / h)
+    }
+
+    private fun openApp(name: String): Boolean {
+        if (name.isBlank()) return false
+        val pm = packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(launcher, 0)
+        val match = apps.firstOrNull { it.loadLabel(pm).toString().equals(name, true) }
+            ?: apps.firstOrNull { it.loadLabel(pm).toString().contains(name, true) }
+            ?: apps.firstOrNull { it.activityInfo.packageName.contains(name.replace(" ", ""), true) }
+            ?: return false
+        val intent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return false
+        return runCatching { startActivity(intent) }.isSuccess
     }
 
     companion object {

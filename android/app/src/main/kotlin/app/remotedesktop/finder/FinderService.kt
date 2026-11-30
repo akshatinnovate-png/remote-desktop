@@ -8,7 +8,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
+import android.database.ContentObserver
+import android.provider.MediaStore
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -44,6 +49,11 @@ class FinderService : Service(), PhoneActions {
     private var socket: WebSocket? = null
     private var backoffMs = 2000L
     private var stopped = false
+    private lateinit var beacon: Beacon
+    private lateinit var backup: Backup
+    private val eventAcks = ConcurrentHashMap<String, Pair<CountDownLatch, IntArray>>()
+    private val backupExec = Executors.newSingleThreadExecutor()
+    private var photoObserver: ContentObserver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -55,6 +65,61 @@ class FinderService : Service(), PhoneActions {
         brain = PhoneBrain(store.boxKey.private, this, store.pc)
         FinderState.pcName.value = store.pc?.name
         channels(this)
+        instance = this
+        beacon = Beacon(this, store)
+        backup = Backup(this, store) { sendEventAndWait(it) }
+        beacon.update()
+        // New photos: back them up shortly after they're taken.
+        photoObserver = object : ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) {
+                handler.removeCallbacks(backupTick)
+                handler.postDelayed(backupTick, 20_000)
+            }
+        }.also { runCatching { contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, it) } }
+    }
+
+    private val backupTick = Runnable { backupExec.execute { backup.runOnce() } }
+
+    private val backupLoop = object : Runnable {
+        override fun run() {
+            backupExec.execute { backup.runOnce() }
+            handler.postDelayed(this, 15 * 60 * 1000L)
+        }
+    }
+
+    /** Settings changed in the app (backup, beacon): apply them. */
+    fun settingsChanged() {
+        beacon.update()
+        handler.post(backupTick)
+    }
+
+    // ---------- events to the PC ----------
+
+    /** Sends an encrypted, signed event to the paired PC. False if not connected or not paired. */
+    fun sendEvent(event: JSONObject): Boolean {
+        val pc = store.pc ?: return false
+        val ws = socket ?: return false
+        val (blob, sig) = FindProtocol.sealEvent(pc.box, event, store.signKey.private)
+        return ws.send(JSONObject().put("t", "event").put("id", java.util.UUID.randomUUID().toString()).put("blob", Crypto.b64(blob)).put("sig", Crypto.b64(sig)).toString())
+    }
+
+    /** Like [sendEvent], but waits until the server passed it to the PC (false if the PC is offline). */
+    fun sendEventAndWait(event: JSONObject): Boolean {
+        val pc = store.pc ?: return false
+        val ws = socket ?: return false
+        // Don't flood a slow connection with photo pieces.
+        while (ws.queueSize() > 1024 * 1024) Thread.sleep(100)
+        val (blob, sig) = FindProtocol.sealEvent(pc.box, event, store.signKey.private)
+        val id = java.util.UUID.randomUUID().toString()
+        val latch = CountDownLatch(1)
+        val delivered = IntArray(1)
+        eventAcks[id] = latch to delivered
+        try {
+            if (!ws.send(JSONObject().put("t", "event").put("id", id).put("blob", Crypto.b64(blob)).put("sig", Crypto.b64(sig)).toString())) return false
+            return latch.await(30, java.util.concurrent.TimeUnit.SECONDS) && delivered[0] > 0
+        } finally {
+            eventAcks.remove(id)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -70,11 +135,17 @@ class FinderService : Service(), PhoneActions {
         if (socket == null) handler.post { connect() }
         handler.removeCallbacks(reportLoop)
         handler.postDelayed(reportLoop, 60_000)
+        handler.removeCallbacks(backupLoop)
+        handler.postDelayed(backupLoop, 90_000)
         return START_STICKY
     }
 
     override fun onDestroy() {
         stopped = true
+        if (instance === this) instance = null
+        photoObserver?.let { contentResolver.unregisterContentObserver(it) }
+        beacon.stop()
+        backupExec.shutdownNow()
         socket?.close(1000, null)
         alarm.stop()
         handler.removeCallbacksAndMessages(null)
@@ -133,6 +204,10 @@ class FinderService : Service(), PhoneActions {
                 updateNotification()
             }
             "register-failed" -> FinderState.message.value = "The server refused this phone: ${msg.optString("reason")}"
+            "event-ack" -> eventAcks[msg.optString("id")]?.let { (latch, delivered) ->
+                delivered[0] = msg.optInt("delivered")
+                latch.countDown()
+            }
             "cmd" -> worker.execute {
                 // Locating can take a few seconds: answer off the connection thread.
                 val reply = runCatching {
@@ -269,8 +344,44 @@ class FinderService : Service(), PhoneActions {
     override fun onPaired(pc: PairedPc?) {
         store.pc = pc
         FinderState.pcName.value = pc?.name
+        if (pc == null) {
+            store.proxKey = null
+            store.proxOn = false
+        }
+        beacon.update()
         updateNotification()
     }
+
+    // ---------- PC features: alerts, replies, backup, walk-away lock, assistant ----------
+
+    override fun alert(title: String, body: String, photo: ByteArray?) {
+        val open = PendingIntent.getActivity(this, 5, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, 0), PendingIntent.FLAG_IMMUTABLE)
+        val b = Notification.Builder(this, CH_SECURITY)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title.ifEmpty { "Alert from ${store.pc?.name ?: "your PC"}" })
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+        val bmp = photo?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
+        if (bmp != null) b.setLargeIcon(bmp).setStyle(Notification.BigPictureStyle().bigPicture(bmp).setSummaryText(body))
+        getSystemService(NotificationManager::class.java).notify(ID_ALERT_BASE + (System.currentTimeMillis() % 1000).toInt(), b.build())
+    }
+
+    override fun notifReply(key: String, text: String) = NotifMirror.reply(key, text)
+
+    override fun backupDone(id: String) = backup.confirmed(id)
+
+    override fun proximity(key: ByteArray, on: Boolean) {
+        store.proxKey = key
+        store.proxOn = on
+        handler.post { beacon.update() }
+    }
+
+    override fun uiTree(): JSONObject? = ScreenService.instance?.uiTree()
+
+    override fun uiAct(action: JSONObject) = ScreenService.instance?.uiAct(action) ?: false
 
     // ---------- notifications ----------
 
@@ -284,7 +395,7 @@ class FinderService : Service(), PhoneActions {
         }
         return Notification.Builder(this, CH_STATUS)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Phone Finder")
+            .setContentTitle("Remote Desktop")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
@@ -305,6 +416,12 @@ class FinderService : Service(), PhoneActions {
         private const val SCREEN_MAX_MS = 15 * 60 * 1000L
         private const val CH_STATUS = "status"
         private const val CH_ALARM = "alarm"
+        private const val CH_SECURITY = "security"
+        private const val ID_ALERT_BASE = 100
+
+        @Volatile
+        var instance: FinderService? = null
+            private set
         private const val ID_STATUS = 1
         private const val ID_ALARM = 2
         private const val REPORT_EVERY_MS = 30 * 60 * 1000L
@@ -313,6 +430,7 @@ class FinderService : Service(), PhoneActions {
             val nm = context.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(NotificationChannel(CH_STATUS, "Protection status", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
             nm.createNotificationChannel(NotificationChannel(CH_SHARING, "Screen sharing", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) })
+            nm.createNotificationChannel(NotificationChannel(CH_SECURITY, "Alerts from your PC", NotificationManager.IMPORTANCE_HIGH))
             nm.createNotificationChannel(NotificationChannel(CH_ALARM, "Find my phone alarm", NotificationManager.IMPORTANCE_HIGH).apply {
                 setBypassDnd(true)
                 setSound(null, null) // the alarm sound itself is played separately, at full volume

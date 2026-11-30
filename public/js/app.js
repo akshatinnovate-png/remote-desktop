@@ -391,6 +391,7 @@ function enterApp(w) {
   $('stream-mode').closest('.field').hidden = !ops.includes('video-start') || !gameModeSupported();
   $('game-note').hidden = $('stream-mode').closest('.field').hidden;
   $('pad-button').hidden = !ops.includes('keyx');
+  setTimeout(() => window.rdShared(), 300);
   if (f.includes('actions')) {
     showTab('home');
   } else {
@@ -425,6 +426,7 @@ function leave() {
   $('app-view').hidden = true;
   $('connect-view').hidden = false;
   document.title = 'Remote Desktop';
+  native?.viewing?.(false);
   if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
   guest = null;
   renderSaved();
@@ -438,6 +440,7 @@ async function confirmLeave() {
 // ---------- tabs ----------
 
 function showTab(name, show = true) {
+  if (show) native?.viewing?.(false);
   if (tab === 'security' && name !== 'security') shield.onHide();
   tab = name;
   document.querySelectorAll('.tab').forEach((t) => (t.hidden = t.dataset.tab !== name));
@@ -461,6 +464,7 @@ function showTab(name, show = true) {
 }
 
 function showScreen() {
+  native?.viewing?.(true);
   home.stop();
   $('app-view').hidden = true;
   $('viewer-view').hidden = false;
@@ -669,6 +673,42 @@ function startFromLink() {
   setStatus('Opening a shared screen…');
   startSession({ code: guest.code, guestInfo: guest });
 }
+
+// ---------- Share → Remote Desktop (Android app) ----------
+
+window.rdShared = async () => {
+  if (!native?.shared || !session || !current || current.role !== 'owner') return;
+  const raw = native.shared();
+  if (!raw) return;
+  const s = JSON.parse(raw);
+  if (s.kind === 'text') {
+    native.sharedDone();
+    const url = s.text.match(/https?:\/\/\S+/)?.[0];
+    if (url && current.ops?.includes('open')) {
+      const open = await dialog({ title: 'Open this on your PC?', body: [para(url, 'mono small')], ok: 'Open on PC', cancel: 'Copy to PC', icon: 'link' });
+      const r = open ? await xcall('open', { target: url }) : await rpc({ t: 'clip-set', text: s.text });
+      return r.ok ? toast(open ? 'Opened on your PC' : 'Copied on your PC', 'ok', 'SHARE') : toast(r.error, 'error');
+    }
+    const r = await rpc({ t: 'clip-set', text: s.text });
+    return r.ok ? toast('Copied on your PC. Press Ctrl+V there.', 'ok', 'SHARE') : toast(r.error, 'error');
+  }
+  const ok = await dialog({ title: 'Send to your PC?', body: para(`“${s.name}” goes to the PC's Downloads folder.`), ok: 'Send', icon: 'file' });
+  if (!ok) return native.sharedDone();
+  const parts = [];
+  const CHUNK = 512 * 1024;
+  for (let off = 0; s.size < 0 || off < s.size; off += CHUNK) {
+    const b64 = native.sharedChunk(off, CHUNK);
+    if (!b64) break;
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    parts.push(bytes);
+    if (bytes.length < CHUNK) break;
+  }
+  native.sharedDone();
+  showTab('files');
+  files.upload(new File(parts, s.name, { type: s.mime }));
+};
 
 // ---------- start ----------
 

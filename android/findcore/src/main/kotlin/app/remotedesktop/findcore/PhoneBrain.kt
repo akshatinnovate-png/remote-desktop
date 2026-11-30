@@ -30,6 +30,19 @@ interface PhoneActions {
     fun global(key: String): Boolean
     /** Turn the screen on (it stays on for a short while). */
     fun wake(): Boolean
+
+    /** A security alert from the PC (wrong password, intruder photo ...): show a notification. */
+    fun alert(title: String, body: String, photo: ByteArray?)
+    /** Reply to a mirrored notification (its key) with text. False if it can't be answered any more. */
+    fun notifReply(key: String, text: String): Boolean
+    /** The PC saved a backed-up photo. */
+    fun backupDone(id: String)
+    /** Walk-away lock: the secret to broadcast with, and whether the PC wants it on. */
+    fun proximity(key: ByteArray, on: Boolean)
+    /** What's on the screen, for the PC's assistant ("AI drives the phone"); null if screen sharing is off. */
+    fun uiTree(): JSONObject?
+    /** One assistant action on the screen: click/type/scroll by node id, or open an app. */
+    fun uiAct(action: JSONObject): Boolean
 }
 
 /**
@@ -107,6 +120,25 @@ class PhoneBrain(
             "swipe" -> done(actions.swipe(cmd.optDouble("x1"), cmd.optDouble("y1"), cmd.optDouble("x2"), cmd.optDouble("y2"), cmd.optInt("ms", 250)))
             "global" -> done(actions.global(cmd.optString("key")))
             "wake" -> done(actions.wake())
+            "alert" -> {
+                val photo = cmd.optString("photo").takeIf { it.isNotEmpty() }?.let { runCatching { Crypto.unb64(it) }.getOrNull() }
+                actions.alert(cmd.optString("title").take(120), cmd.optString("body").take(600), photo)
+                JSONObject().put("ok", true)
+            }
+            "notif-reply" -> done(actions.notifReply(cmd.optString("key"), cmd.optString("text").take(2000)))
+            "backup-done" -> {
+                actions.backupDone(cmd.optString("id"))
+                JSONObject().put("ok", true)
+            }
+            "prox" -> {
+                val key = runCatching { Crypto.unb64(cmd.optString("key")) }.getOrNull()
+                if (key == null || key.size != 16) fail("bad-key") else {
+                    actions.proximity(key, cmd.optBoolean("on"))
+                    JSONObject().put("ok", true)
+                }
+            }
+            "ui-tree" -> actions.uiTree()?.put("ok", true) ?: fail("no-screen")
+            "ui-act" -> done(actions.uiAct(cmd))
             "unpair" -> {
                 pc = null
                 actions.onPaired(null)

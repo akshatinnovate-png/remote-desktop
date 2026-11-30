@@ -1,6 +1,7 @@
 // Files tab: browse the PC, instant search, download to the phone, upload to the PC.
 
 import { $, el, icon, nextRid, formatSize, toast } from './util.js';
+import { native } from './util.js';
 import { encodeFileChunk } from './protocol.js';
 
 const LARGE_FILE = 500 * 1024 * 1024;
@@ -297,6 +298,11 @@ export class Files {
     this.downloads.delete(d.rid);
     const blob = new Blob(d.chunks);
     d.chunks = [];
+    if (native?.saveStart) {
+      // Inside the Android app: hand the file to the app, which saves it to Downloads.
+      saveNative(d.name, blob).then(() => this.renderTransfer(d));
+      return;
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -422,4 +428,17 @@ export class Files {
     for (const resolve of this.requests.values()) resolve({ ok: false, error: 'Connection lost' });
     this.requests.clear();
   }
+}
+
+// Passes a file to the Android app in pieces (the WebView can't save blob: downloads itself).
+async function saveNative(name, blob) {
+  const id = native.saveStart(name, blob.type || 'application/octet-stream');
+  const CHUNK = 512 * 1024;
+  for (let off = 0; off < blob.size; off += CHUNK) {
+    const buf = new Uint8Array(await blob.slice(off, off + CHUNK).arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    native.saveChunk(id, btoa(bin));
+  }
+  native.saveEnd(id);
 }
