@@ -78,7 +78,8 @@ public sealed class PhoneLink : IAsyncDisposable
 
     async Task<JsonObject> ReceiveAsync(CancellationToken ct)
     {
-        var (type, data) = await WsUtil.ReceiveAsync(_ws, 64 * 1024, ct);
+        // Screen frames are the biggest messages: a base64 JPEG of up to ~700 KB.
+        var (type, data) = await WsUtil.ReceiveAsync(_ws, 2 * 1024 * 1024, ct);
         if (type == WebSocketMessageType.Close) throw new PhoneException("The server closed the connection.");
         return JsonNode.Parse(data) as JsonObject ?? throw new PhoneException("Unexpected reply from the server.");
     }
@@ -113,8 +114,10 @@ public sealed class PhoneLink : IAsyncDisposable
                 }
             }
         }
-        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or PhoneException or ObjectDisposedException)
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or PhoneException or ObjectDisposedException
+                                       or InvalidDataException or System.Text.Json.JsonException)
         {
+            if (ex is InvalidDataException or System.Text.Json.JsonException) Log.Write($"[phone] connection dropped: {ex.Message}");
         }
         foreach (var t in _pending.Values) t.TrySetException(new PhoneException("Lost the connection to the server."));
     }

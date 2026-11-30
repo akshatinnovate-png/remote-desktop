@@ -82,7 +82,8 @@ export function createAppServer({
   // (notify messages carry a push subscription, well under 64 KB)
   const phoneWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   const relayWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
-  const deviceWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 });
+  // Phones send screen frames (a JPEG, base64, up to ~700 KB) on this socket.
+  const deviceWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const ownerWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 });
   const allWss = [agentWss, phoneWss, relayWss, deviceWss, ownerWss];
 

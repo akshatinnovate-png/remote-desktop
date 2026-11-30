@@ -118,8 +118,11 @@ export class FakePhone {
     this.screen = { w: 320, h: 680 }; // the phone decides the real size
     let id = 0;
     this.screenTimer = setInterval(async () => {
-      // A tiny JPEG stand-in; the real app sends real screenshots.
-      const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, id++ & 0xff, 0, 0xff, 0xd9]);
+      // A stand-in the size of a real screenshot (~120 KB): JPEG start marker, then noise.
+      const jpeg = new Uint8Array(120 * 1024);
+      crypto.getRandomValues(jpeg.subarray(0, 65536));
+      crypto.getRandomValues(jpeg.subarray(65536));
+      jpeg.set([0xff, 0xd8, 0xff, 0xe0, id++ & 0xff]);
       const blob = await sealFrame(screenKey, this.screen.w, this.screen.h, jpeg);
       this.ws.send(JSON.stringify({ t: 'frame', blob: b64(blob) }));
     }, 80);

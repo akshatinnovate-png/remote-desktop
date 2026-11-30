@@ -106,7 +106,8 @@ sealed class FindPhonePanel : FlowLayoutPanel
 
     // ---------- one phone ----------
 
-    sealed class PhoneCard : Panel
+    // A FlowLayoutPanel itself (no docked inner panel), so it always grows to fit every row.
+    sealed class PhoneCard : FlowLayoutPanel
     {
         readonly FindPhonePanel _owner;
         readonly PairedPhone _phone;
@@ -120,13 +121,13 @@ sealed class FindPhonePanel : FlowLayoutPanel
             _phone = phone;
             var px = owner._px;
             BackColor = Theme.Card;
-            Width = px(owner._width);
+            FlowDirection = FlowDirection.TopDown;
+            WrapContents = false;
             Padding = new Padding(px(14));
             Margin = new Padding(0, px(4), 0, px(6));
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
-
-            var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, BackColor = Theme.Card, Dock = DockStyle.Fill };
+            MinimumSize = new Size(px(owner._width), 0);
             var title = new Label { Text = $"📱  {phone.Name}", AutoSize = true, Font = Theme.Font(11.5f, FontStyle.Bold), ForeColor = Theme.Text };
             var code = new Label { Text = PhoneLink.FormatCode(phone.Code), AutoSize = true, Font = Theme.Mono(9f), ForeColor = Theme.Muted, Margin = new Padding(3, 0, 3, px(8)) };
             _status.AutoSize = true;
@@ -137,7 +138,7 @@ sealed class FindPhonePanel : FlowLayoutPanel
             var ring = new PillButton("Ring", primary: true) { Danger = true };
             var stop = new PillButton("Stop");
             var locate = new PillButton("Locate");
-            var screen = new PillButton("View screen");
+            var screen = new PillButton("📱  View and control screen", primary: true);
             _map.Enabled = false;
             var unpair = new LinkLabel { Text = "Unpair", AutoSize = true, LinkColor = Theme.Muted, ActiveLinkColor = Theme.Danger, Margin = new Padding(3, px(10), 3, 3) };
             ring.Click += async (_, _) => await Run("ring", ring);
@@ -166,9 +167,8 @@ sealed class FindPhonePanel : FlowLayoutPanel
                 b.Margin = new Padding(0, 0, px(8), 0);
                 buttons.Controls.Add(b);
             }
-            screen.Margin = new Padding(0, px(8), 0, 0);
-            layout.Controls.AddRange([title, code, _status, buttons, screen, unpair]);
-            Controls.Add(layout);
+            screen.Margin = new Padding(0, px(10), 0, 0);
+            Controls.AddRange([title, code, _status, buttons, screen, unpair]);
         }
 
         async Task Run(string op, PillButton button)

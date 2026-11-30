@@ -81,7 +81,10 @@ sealed class SetupForm : Form
         _server.Text = _config.ServerUrl;
         _server.PlaceholderText = "https://your-server.onrender.com";
         var saveServer = new PillButton("Save");
-        saveServer.Click += (_, _) => SaveServer();
+        saveServer.Click += (_, _) =>
+        {
+            if (SaveServer()) Flash(saveServer, "Saved ✓");
+        };
         layout.Controls.Add(Row(_server, saveServer));
 
         layout.Controls.Add(Heading("PASSWORD"));
@@ -250,6 +253,20 @@ sealed class SetupForm : Form
         _groqKey.PlaceholderText = _config.HasAi ? "Key saved · paste a new one to replace it" : "gsk_…";
         RestartIfRunning();
         RefreshState();
+    }
+
+    // Brief confirmation on a button, e.g. "Saved ✓".
+    static void Flash(PillButton button, string text)
+    {
+        var original = button.Text;
+        button.Text = text;
+        var t = new System.Windows.Forms.Timer { Interval = 1800 };
+        t.Tick += (_, _) =>
+        {
+            t.Dispose();
+            if (!button.IsDisposed) button.Text = original;
+        };
+        t.Start();
     }
 
     void ChangePassword()
