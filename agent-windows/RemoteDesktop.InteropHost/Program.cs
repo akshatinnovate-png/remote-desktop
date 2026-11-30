@@ -186,15 +186,21 @@ static class PhoneCli
                 var phone = cfg.Phones.Single(p => p.Code == PhoneLink.NormalizeCode(opts["device"]));
                 var frames = 0;
                 var first = (W: 0, H: 0, Len: 0);
+                var notes = new System.Collections.Concurrent.ConcurrentQueue<string>();
                 await using var session = await link.StartScreenAsync(phone, (w, h, jpeg) =>
                 {
                     if (Interlocked.Increment(ref frames) == 1) first = (w, h, jpeg.Length);
-                });
-                await session.TapAsync(0.5, 0.25);
+                }, notes.Enqueue);
+                var tap = await session.TapAsync(0.5, 0.25);
                 await session.GlobalAsync("home");
+                var wake = await session.WakeAsync();
                 await Task.Delay(500);
                 await session.StopAsync();
-                result = new JsonObject { ["ok"] = true, ["frames"] = frames, ["w"] = first.W, ["h"] = first.H, ["jpegLen"] = first.Len };
+                result = new JsonObject
+                {
+                    ["ok"] = true, ["frames"] = frames, ["w"] = first.W, ["h"] = first.H, ["jpegLen"] = first.Len,
+                    ["tap"] = tap, ["wake"] = wake, ["notes"] = new JsonArray(notes.Select(n => (JsonNode)n).ToArray()),
+                };
             }
             else
             {

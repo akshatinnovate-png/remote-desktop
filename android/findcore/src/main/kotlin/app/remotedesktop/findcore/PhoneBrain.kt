@@ -23,11 +23,13 @@ interface PhoneActions {
     /** Start sending screen frames (encrypted with screenKey). Returns [w, h], or null if it can't. */
     fun startScreen(screenKey: ByteArray): IntArray?
     fun stopScreen()
-    /** x, y are 0..1 of the screen. */
-    fun tap(x: Double, y: Double)
-    fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int)
+    /** x, y are 0..1 of the screen. Each returns false if Android refused it. */
+    fun tap(x: Double, y: Double): Boolean
+    fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int): Boolean
     /** key: back, home, recents, notifications, lock. */
-    fun global(key: String)
+    fun global(key: String): Boolean
+    /** Turn the screen on (it stays on for a short while). */
+    fun wake(): Boolean
 }
 
 /**
@@ -61,6 +63,8 @@ class PhoneBrain(
     }
 
     private fun fail(error: String) = JSONObject().put("ok", false).put("error", error)
+
+    private fun done(ok: Boolean) = if (ok) JSONObject().put("ok", true) else fail("refused")
 
     private fun decide(cmd: JSONObject, blob: ByteArray, sig: ByteArray, idKey: ByteArray, screenKey: ByteArray): JSONObject {
         if (!FindProtocol.verifyCommand(idKey, blob, sig)) return fail("bad-signature")
@@ -99,18 +103,10 @@ class PhoneBrain(
                     JSONObject().put("ok", true).put("w", size[0]).put("h", size[1])
                 }
             }
-            "tap" -> {
-                actions.tap(cmd.optDouble("x"), cmd.optDouble("y"))
-                JSONObject().put("ok", true)
-            }
-            "swipe" -> {
-                actions.swipe(cmd.optDouble("x1"), cmd.optDouble("y1"), cmd.optDouble("x2"), cmd.optDouble("y2"), cmd.optInt("ms", 250))
-                JSONObject().put("ok", true)
-            }
-            "global" -> {
-                actions.global(cmd.optString("key"))
-                JSONObject().put("ok", true)
-            }
+            "tap" -> done(actions.tap(cmd.optDouble("x"), cmd.optDouble("y")))
+            "swipe" -> done(actions.swipe(cmd.optDouble("x1"), cmd.optDouble("y1"), cmd.optDouble("x2"), cmd.optDouble("y2"), cmd.optInt("ms", 250)))
+            "global" -> done(actions.global(cmd.optString("key")))
+            "wake" -> done(actions.wake())
             "unpair" -> {
                 pc = null
                 actions.onPaired(null)

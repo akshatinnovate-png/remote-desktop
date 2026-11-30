@@ -191,6 +191,17 @@ test('screen sharing: the PC starts it, frames are routed and decrypt with the s
   assert.equal(frame.w, phone.screen.w);
   assert.deepEqual([...frame.jpeg.subarray(0, 2)], [0xff, 0xd8]);
 
+  // A status note (screen off, locked, ...) travels the same way and reads as { status }.
+  const before = frames.length;
+  await phone.sendStatus('screen-off');
+  await new Promise((r) => setTimeout(r, 150));
+  const notes = [];
+  for (const f of frames.slice(before)) {
+    const opened = await openFrame(screenKey, unb64(f));
+    if (opened.status) notes.push(opened.status);
+  }
+  assert.deepEqual(notes, ['screen-off']);
+
   await command(o, device, 'screen', { action: 'stop' });
   o.ws.send(JSON.stringify({ t: 'unwatch', device: phone.code }));
   const count = frames.length;
@@ -208,6 +219,13 @@ test('taps and global buttons during screen sharing reach the phone', async () =
   await command(o, device, 'global', { key: 'home' });
   assert.deepEqual(phone.taps, [{ x: 0.5, y: 0.3 }]);
   assert.deepEqual(phone.globals, ['home']);
+  const woke = await command(o, device, 'wake', {});
+  assert.equal(woke.ok, true);
+  assert.equal(phone.wakes, 1);
+  phone.refuse = true;
+  const refused = await command(o, device, 'tap', { x: 0.1, y: 0.1 });
+  phone.refuse = false;
+  assert.deepEqual(refused, { ok: false, error: 'refused' });
   o.close();
 });
 

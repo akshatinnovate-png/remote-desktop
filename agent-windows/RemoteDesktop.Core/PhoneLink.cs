@@ -15,11 +15,14 @@ public sealed class ScreenSession(PhoneLink link, PairedPhone phone) : IAsyncDis
 {
     bool _stopped;
 
-    public Task TapAsync(double x, double y) => link.CommandAsync(phone, "tap", new JsonObject { ["x"] = x, ["y"] = y });
-    public Task SwipeAsync(double x1, double y1, double x2, double y2, int ms = 250) =>
+    // Each returns the phone's answer: { ok: true } or { ok: false, error: "refused" | "offline" | ... }.
+    public Task<JsonObject> TapAsync(double x, double y) => link.CommandAsync(phone, "tap", new JsonObject { ["x"] = x, ["y"] = y });
+    public Task<JsonObject> SwipeAsync(double x1, double y1, double x2, double y2, int ms = 250) =>
         link.CommandAsync(phone, "swipe", new JsonObject { ["x1"] = x1, ["y1"] = y1, ["x2"] = x2, ["y2"] = y2, ["ms"] = ms });
     // key: "back", "home", "recents", "notifications", "lock".
-    public Task GlobalAsync(string key) => link.CommandAsync(phone, "global", new JsonObject { ["key"] = key });
+    public Task<JsonObject> GlobalAsync(string key) => link.CommandAsync(phone, "global", new JsonObject { ["key"] = key });
+    // Turns the phone's display on (the lock screen stays; unlock by tapping the PIN on the picture).
+    public Task<JsonObject> WakeAsync() => link.CommandAsync(phone, "wake");
 
     public async Task StopAsync()
     {
@@ -51,6 +54,7 @@ public sealed class PhoneLink : IAsyncDisposable
     Task? _loop;
     byte[]? _screenKey;
     Action<int, int, byte[]>? _onFrame;
+    Action<string>? _onStatus;
 
     PhoneLink(AgentConfig config) => _config = config;
 
@@ -209,10 +213,12 @@ public sealed class PhoneLink : IAsyncDisposable
 
     // ---------- screen sharing ----------
 
-    // Starts viewing the phone's screen. onFrame(w, h, jpeg) runs for each frame (on the
-    // read-loop thread). Returns a session for control and stopping, or throws if the phone
-    // can't (accessibility off, not paired). Only one viewer per phone.
-    public async Task<ScreenSession> StartScreenAsync(PairedPhone phone, Action<int, int, byte[]> onFrame)
+    // Starts viewing the phone's screen. onFrame(w, h, jpeg) runs for each frame and
+    // onStatus(note) for each note the phone sends instead of a picture ("screen-off",
+    // "locked", "unlocked", "secure", "error:<code>"), both on the read-loop thread.
+    // Returns a session for control and stopping, or throws if the phone can't
+    // (accessibility off, not paired). Only one viewer per phone.
+    public async Task<ScreenSession> StartScreenAsync(PairedPhone phone, Action<int, int, byte[]> onFrame, Action<string>? onStatus = null)
     {
         await SendAsync(new JsonObject { ["t"] = "watch", ["device"] = phone.Code }, _cts.Token);
         var command = new JsonObject { ["op"] = "screen", ["action"] = "start" };
@@ -234,6 +240,7 @@ public sealed class PhoneLink : IAsyncDisposable
 
         _screenKey = screenKey;
         _onFrame = onFrame;
+        _onStatus = onStatus;
         try
         {
             var res = await CallAsync(new JsonObject
@@ -260,6 +267,7 @@ public sealed class PhoneLink : IAsyncDisposable
         {
             _screenKey = null;
             _onFrame = null;
+            _onStatus = null;
             throw;
         }
     }
@@ -275,7 +283,8 @@ public sealed class PhoneLink : IAsyncDisposable
             if (plain.Length < 4) return;
             int w = (plain[0] << 8) | plain[1];
             int h = (plain[2] << 8) | plain[3];
-            cb(w, h, plain[4..]);
+            if (w == 0 && h == 0) _onStatus?.Invoke(Encoding.UTF8.GetString(plain, 4, plain.Length - 4));
+            else cb(w, h, plain[4..]);
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException)
         {
@@ -287,6 +296,7 @@ public sealed class PhoneLink : IAsyncDisposable
     {
         _screenKey = null;
         _onFrame = null;
+        _onStatus = null;
         try
         {
             await SendAsync(new JsonObject { ["t"] = "unwatch", ["device"] = phone.Code }, _cts.Token);

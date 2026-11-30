@@ -2,6 +2,8 @@ package app.remotedesktop.finder
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
+import android.os.PowerManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.os.Build
@@ -25,6 +27,9 @@ class ScreenService : AccessibilityService() {
     private val handler = Handler(thread.looper)
     private val executor = Executor { handler.post(it) }
     private var onFrame: ((Int, Int, ByteArray) -> Unit)? = null
+    private var onStatus: ((String) -> Unit)? = null
+    private var lastStatus = ""
+    private var locked = false
     private var last: Bitmap? = null
     private var lastSentAt = 0L
 
@@ -45,9 +50,12 @@ class ScreenService : AccessibilityService() {
 
     // ---------- capture ----------
 
-    fun startCapture(onFrame: (Int, Int, ByteArray) -> Unit): Boolean {
+    fun startCapture(onFrame: (Int, Int, ByteArray) -> Unit, onStatus: (String) -> Unit): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false
         this.onFrame = onFrame
+        this.onStatus = onStatus
+        lastStatus = ""
+        locked = false
         last = null
         lastSentAt = 0
         handler.removeCallbacksAndMessages(null)
@@ -57,6 +65,7 @@ class ScreenService : AccessibilityService() {
 
     fun stopCapture() {
         onFrame = null
+        onStatus = null
         handler.removeCallbacksAndMessages(null)
         // The capture thread owns the last bitmap: let it clean up.
         handler.post {
@@ -67,9 +76,28 @@ class ScreenService : AccessibilityService() {
 
     val isCapturing get() = onFrame != null
 
+    // Tell the PC why there's no new picture (sent only when it changes).
+    private fun status(s: String) {
+        if (s == lastStatus) return
+        lastStatus = s
+        if (s.isNotEmpty()) onStatus?.invoke(s)
+    }
+
     @RequiresApi(30)
     private fun shoot() {
         if (onFrame == null) return
+        // A sleeping screen photographs as black: say so instead.
+        if (!getSystemService(PowerManager::class.java).isInteractive) {
+            status("screen-off")
+            next(1000)
+            return
+        }
+        // Lock state is a lasting banner on the PC, so report both directions.
+        val nowLocked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        if (nowLocked != locked) {
+            locked = nowLocked
+            onStatus?.invoke(if (nowLocked) "locked" else "unlocked")
+        }
         takeScreenshot(Display.DEFAULT_DISPLAY, executor, object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
                 try {
@@ -83,7 +111,11 @@ class ScreenService : AccessibilityService() {
             }
 
             override fun onFailure(errorCode: Int) {
-                // Too soon after the last one, or the screen is off/secure: try again shortly.
+                when (errorCode) {
+                    ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> {}
+                    5 -> status("secure") // ERROR_TAKE_SCREENSHOT_SECURE_WINDOW (Android 14+)
+                    else -> status("error:$errorCode")
+                }
                 next(if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) 300 else 1500)
             }
         })
@@ -113,6 +145,7 @@ class ScreenService : AccessibilityService() {
         prev?.recycle()
         last = small
         lastSentAt = now
+        lastStatus = "" // a picture clears the note on the PC, so a repeat must be sent again
         val out = ByteArrayOutputStream()
         small.compress(Bitmap.CompressFormat.JPEG, QUALITY, out)
         cb(w, h, out.toByteArray())
@@ -139,32 +172,32 @@ class ScreenService : AccessibilityService() {
         return intArrayOf((w * scale).toInt(), (h * scale).toInt())
     }
 
-    fun tap(x: Double, y: Double) {
+    fun tap(x: Double, y: Double): Boolean {
         val (w, h) = realSize()
         val path = Path().apply { moveTo((x.coerceIn(0.0, 1.0) * (w - 1)).toFloat(), (y.coerceIn(0.0, 1.0) * (h - 1)).toFloat()) }
-        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null)
+        return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null)
     }
 
-    fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int) {
+    fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int): Boolean {
         val (w, h) = realSize()
         val path = Path().apply {
             moveTo((x1.coerceIn(0.0, 1.0) * (w - 1)).toFloat(), (y1.coerceIn(0.0, 1.0) * (h - 1)).toFloat())
             lineTo((x2.coerceIn(0.0, 1.0) * (w - 1)).toFloat(), (y2.coerceIn(0.0, 1.0) * (h - 1)).toFloat())
         }
         val duration = ms.toLong().coerceIn(50, 3000)
-        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build(), null, null)
+        return dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build(), null, null)
     }
 
-    fun global(key: String) {
+    fun global(key: String): Boolean {
         val action = when (key) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
             "recents" -> GLOBAL_ACTION_RECENTS
             "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
-            "lock" -> if (Build.VERSION.SDK_INT >= 28) GLOBAL_ACTION_LOCK_SCREEN else return
-            else -> return
+            "lock" -> if (Build.VERSION.SDK_INT >= 28) GLOBAL_ACTION_LOCK_SCREEN else return false
+            else -> return false
         }
-        performGlobalAction(action)
+        return performGlobalAction(action)
     }
 
     companion object {

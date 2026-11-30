@@ -76,8 +76,10 @@ paired) `idKey` isn't its PC's key. Before pairing it only accepts `pair`.
 | `tap` | `x`, `y` (0..1) | `{ok}` |
 | `swipe` | `x1`, `y1`, `x2`, `y2`, `ms` | `{ok}` |
 | `global` | `key`: back, home, recents, notifications, lock | `{ok}` |
+| `wake` | | `{ok}`: display on for ~30 s (the lock screen stays) |
 
-Errors: `{ok:false, error:"bad-signature"|"stale"|"not-paired"|"unknown-op"}`.
+Errors: `{ok:false, error:"bad-signature"|"stale"|"not-paired"|"unknown-op"|"refused"}`
+(`refused`: Android rejected the gesture or button, e.g. screen sharing was switched off).
 
 ## Screen sharing
 
@@ -94,7 +96,11 @@ capture (banking apps, password fields) appear black.
 3. Phone → server `{"t":"frame","blob"}`, `blob = iv ‖ AES-GCM(screenKey, iv, w u16 ‖ h u16 ‖ jpeg)`;
    the server forwards `{"t":"frame","blob"}` to the watching PC. Unchanged screens are
    skipped (one frame at least every 5 s); frames are dropped if the connection is backed up.
-4. Taps, swipes and buttons are ordinary signed commands.
+   Instead of a picture the phone may send a **status note**: `w = h = 0`, then UTF-8 text:
+   `screen-off` (nothing to capture; the PC offers **Wake screen**), `locked` / `unlocked`
+   (lock-screen state changed), `secure` (the app on screen blocks capture), `error:<code>`.
+   A picture clears `screen-off`, `secure` and `error`; `locked` lasts until `unlocked`.
+4. Taps, swipes, buttons and `wake` are ordinary signed commands.
 5. PC: `screen` / `stop`, then `{"t":"unwatch","device"}`. The phone also stops when its
    connection drops or after 15 minutes, and the user can stop it from the notification
    that shows the whole time it is shared.

@@ -83,9 +83,11 @@ class FindCoreTest {
         override fun onPaired(pc: PairedPc?) { paired = pc }
         override fun startScreen(screenKey: ByteArray): IntArray? { this.screenKey = screenKey; return if (canScreen) intArrayOf(360, 760) else null }
         override fun stopScreen() { screenKey = null }
-        override fun tap(x: Double, y: Double) { taps.add(x to y) }
-        override fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int) {}
-        override fun global(key: String) { globals.add(key) }
+        var refuse = false
+        override fun tap(x: Double, y: Double): Boolean { taps.add(x to y); return !refuse }
+        override fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int) = !refuse
+        override fun global(key: String): Boolean { globals.add(key); return !refuse }
+        override fun wake() = !refuse
     }
 
     @Test
@@ -118,6 +120,17 @@ class FindCoreTest {
         run(tapActions, cmd("global", JSONObject().put("key", "home")))
         assertEquals(listOf(0.4 to 0.6), tapActions.taps)
         assertEquals(listOf("home"), tapActions.globals)
+        assertEquals(true, run(tapActions, cmd("wake", JSONObject())).getBoolean("ok"))
+        val refusing = FakeActions().apply { refuse = true }
+        assertEquals("refused", run(refusing, cmd("tap", JSONObject().put("x", 0.1).put("y", 0.1))).getString("error"))
+    }
+
+    @Test
+    fun statusNotesAreZeroSizedFrames() {
+        val key = Crypto.randomBytes(32)
+        val plain = Crypto.open(key, FindProtocol.sealStatus(key, "screen-off"))
+        assertContentEquals(byteArrayOf(0, 0, 0, 0), plain.copyOfRange(0, 4))
+        assertEquals("screen-off", String(plain.copyOfRange(4, plain.size), Charsets.UTF_8))
     }
 
     private var nonceCounter = 0

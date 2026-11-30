@@ -75,13 +75,18 @@ test('ring, stop and locate from the PC', { skip }, async () => {
 test('screen sharing: the PC starts it, receives decrypted frames, and taps reach the phone', { skip }, async () => {
   phone.taps = [];
   phone.globals = [];
+  phone.statusOnStart = 'locked';
   const r = await pc('screen');
+  phone.statusOnStart = null;
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.ok(r.frames >= 2, `received ${r.frames} frames`);
   assert.equal(r.w, phone.screen.w);
   assert.ok(r.jpegLen > 0);
   assert.deepEqual(phone.taps, [{ x: 0.5, y: 0.25 }]);
   assert.deepEqual(phone.globals, ['home']);
+  assert.deepEqual(r.tap, { ok: true });
+  assert.deepEqual(r.wake, { ok: true });
+  assert.deepEqual(r.notes, ['locked'], 'status notes arrive separately from pictures');
   assert.equal(phone.screenTimer, null, 'the phone stopped capturing after the session ended');
 });
 

@@ -112,10 +112,18 @@ export async function sealFrame(screenKey, w, h, jpeg) {
   return seal(screenKey, concat(head, jpeg));
 }
 
+// A status note instead of a picture: w = h = 0, then UTF-8 text
+// ("screen-off", "locked", "unlocked", "secure", "error:<code>").
+export const sealStatus = (screenKey, status) => seal(screenKey, concat(new Uint8Array(4), utf8.encode(status)));
+
+// Returns { w, h, jpeg } for a picture, or { status } for a note.
 export async function openFrame(screenKey, blob) {
   const plain = await open(screenKey, blob);
   const dv = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
-  return { w: dv.getUint16(0), h: dv.getUint16(2), jpeg: plain.subarray(4) };
+  const w = dv.getUint16(0);
+  const h = dv.getUint16(2);
+  if (w === 0 && h === 0) return { status: fromUtf8.decode(plain.subarray(4)) };
+  return { w, h, jpeg: plain.subarray(4) };
 }
 
 export const verifyCommand = (pcIdKey, blob, sig) => verify(pcIdKey, sig, concat(LABEL_CMD_SIG, blob));

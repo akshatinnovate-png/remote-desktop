@@ -36,6 +36,12 @@ object FindProtocol {
         return OpenedCommand(JSONObject(String(plain, Charsets.UTF_8)), replyKey, screenKey)
     }
 
+    /**
+     * A status note instead of a picture (w = h = 0, then UTF-8 text):
+     * "screen-off", "locked", "unlocked", "secure", or "error:<code>".
+     */
+    fun sealStatus(screenKey: ByteArray, status: String) = Crypto.seal(screenKey, byteArrayOf(0, 0, 0, 0) + Crypto.utf8(status))
+
     /** Encrypts one screen frame for the PC: [w u16-be, h u16-be, jpeg]. */
     fun sealFrame(screenKey: ByteArray, w: Int, h: Int, jpeg: ByteArray): ByteArray {
         val head = byteArrayOf((w shr 8).toByte(), w.toByte(), (h shr 8).toByte(), h.toByte())

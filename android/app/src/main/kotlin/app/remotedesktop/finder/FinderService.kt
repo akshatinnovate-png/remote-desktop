@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.PowerManager
 import app.remotedesktop.findcore.Crypto
 import app.remotedesktop.findcore.FindProtocol
 import app.remotedesktop.findcore.PairedPc
@@ -205,13 +206,20 @@ class FinderService : Service(), PhoneActions {
     override fun startScreen(screenKey: ByteArray): IntArray? {
         val svc = ScreenService.instance ?: return null
         this.screenKey = screenKey
-        val started = svc.startCapture { w, h, jpeg ->
-            val key = this.screenKey ?: return@startCapture
-            val ws = socket ?: return@startCapture
-            if (ws.queueSize() > 512 * 1024) return@startCapture // slow connection: skip this frame
-            val blob = FindProtocol.sealFrame(key, w, h, jpeg)
-            ws.send(JSONObject().put("t", "frame").put("blob", Crypto.b64(blob)).toString())
-        }
+        val started = svc.startCapture(
+            onFrame = { w, h, jpeg ->
+                val key = this.screenKey
+                val ws = socket
+                // Skip the frame on a slow connection rather than letting them pile up.
+                if (key != null && ws != null && ws.queueSize() <= 512 * 1024) {
+                    ws.send(JSONObject().put("t", "frame").put("blob", Crypto.b64(FindProtocol.sealFrame(key, w, h, jpeg))).toString())
+                }
+            },
+            onStatus = { note ->
+                val key = this.screenKey
+                if (key != null) socket?.send(JSONObject().put("t", "frame").put("blob", Crypto.b64(FindProtocol.sealStatus(key, note))).toString())
+            },
+        )
         if (!started) {
             this.screenKey = null
             return null
@@ -229,16 +237,21 @@ class FinderService : Service(), PhoneActions {
         getSystemService(NotificationManager::class.java).cancel(ID_SHARING)
     }
 
-    override fun tap(x: Double, y: Double) {
-        ScreenService.instance?.tap(x, y)
-    }
+    override fun tap(x: Double, y: Double) = ScreenService.instance?.tap(x, y) ?: false
 
-    override fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int) {
-        ScreenService.instance?.swipe(x1, y1, x2, y2, ms)
-    }
+    override fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int) = ScreenService.instance?.swipe(x1, y1, x2, y2, ms) ?: false
 
-    override fun global(key: String) {
-        ScreenService.instance?.global(key)
+    override fun global(key: String) = ScreenService.instance?.global(key) ?: false
+
+    // Turns the display on for 30 seconds (the lock screen stays; unlock with taps on the PIN pad).
+    @Suppress("DEPRECATION")
+    override fun wake(): Boolean {
+        val wl = getSystemService(PowerManager::class.java).newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+            "finder:wake",
+        )
+        wl.acquire(30_000)
+        return true
     }
 
     private fun showSharingNotification() {

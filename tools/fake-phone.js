@@ -3,7 +3,7 @@
 
 import WebSocket from 'ws';
 import { generateIdentity, sign, b64, unb64, bytesEqual } from '../public/js/protocol.js';
-import { generateBoxKey, registerSignedData, openCommand, verifyCommand, sealReply, sealReport, sealFrame } from '../server/device-crypto.js';
+import { generateBoxKey, registerSignedData, openCommand, verifyCommand, sealReply, sealReport, sealFrame, sealStatus } from '../server/device-crypto.js';
 
 const MAX_SKEW_MS = 10 * 60 * 1000;
 
@@ -21,6 +21,9 @@ export class FakePhone {
     this.globals = [];
     this.screen = { w: 320, h: 680 };
     this.screenTimer = null;
+    this.refuse = false; // pretend Android refuses gestures
+    this.statusOnStart = null; // e.g. 'locked': a note sent right after sharing starts
+    this.wakes = 0;
   }
 
   async start() {
@@ -98,13 +101,19 @@ export class FakePhone {
         this.stopScreen();
         return reply({ ok: true });
       case 'tap':
+        if (this.refuse) return reply({ ok: false, error: 'refused' });
         this.taps.push({ x: command.x, y: command.y });
         return reply({ ok: true });
       case 'swipe':
+        if (this.refuse) return reply({ ok: false, error: 'refused' });
         this.taps.push({ swipe: [command.x1, command.y1, command.x2, command.y2] });
         return reply({ ok: true });
       case 'global':
+        if (this.refuse) return reply({ ok: false, error: 'refused' });
         this.globals.push(command.key);
+        return reply({ ok: true });
+      case 'wake':
+        this.wakes++;
         return reply({ ok: true });
       default:
         return reply({ ok: false, error: 'unknown-op' });
@@ -113,8 +122,16 @@ export class FakePhone {
 
   // ---------- fake screen sharing ----------
 
+  // Sends a status note to the watching PC (as the app does when the screen is off, locked, ...).
+  async sendStatus(status) {
+    const blob = await sealStatus(this.screenKey, status);
+    this.ws.send(JSON.stringify({ t: 'frame', blob: b64(blob) }));
+  }
+
   startScreen(screenKey, w, h) {
     this.stopScreen();
+    this.screenKey = screenKey;
+    if (this.statusOnStart) setTimeout(() => this.sendStatus(this.statusOnStart), 50);
     this.screen = { w: 320, h: 680 }; // the phone decides the real size
     let id = 0;
     this.screenTimer = setInterval(async () => {
