@@ -15,6 +15,8 @@ sealed class SetupForm : Form
     readonly CodeCard _codeCard = new();
     readonly StatusPill _status = new();
     readonly TextBox _server = new();
+    readonly TextBox _groqKey = new();
+    readonly Label _aiState = new();
     readonly Label _passwordState = new();
     readonly PillButton _password = new("Set password…");
     readonly PillButton _install = new("Install and start", primary: true);
@@ -88,6 +90,19 @@ sealed class SetupForm : Form
         _password.Click += (_, _) => ChangePassword();
         layout.Controls.Add(Row(_password, _passwordState));
 
+        layout.Controls.Add(Heading("AI ASSISTANT"));
+        layout.Controls.Add(Note("Lets you tell your PC what to do in plain words from your phone. Paste a Groq API key (free at console.groq.com → API Keys). Requests go from this PC straight to Groq."));
+        Theme.StyleTextBox(_groqKey);
+        _groqKey.Width = Px(340);
+        _groqKey.UseSystemPasswordChar = true;
+        _groqKey.PlaceholderText = _config.HasAi ? "Key saved · paste a new one to replace it" : "gsk_…";
+        var saveKey = new PillButton("Save");
+        saveKey.Click += (_, _) => SaveGroqKey();
+        layout.Controls.Add(Row(_groqKey, saveKey));
+        _aiState.AutoSize = true;
+        _aiState.Font = Theme.Font(9.5f, FontStyle.Bold);
+        layout.Controls.Add(_aiState);
+
         layout.Controls.Add(Heading("BACKGROUND SERVICE"));
         layout.Controls.Add(Note("Starts with Windows, so this PC can be reached even when it is locked or nobody is signed in."));
         _install.Click += (_, _) => Busy(DoInstall);
@@ -156,6 +171,9 @@ sealed class SetupForm : Form
         _password.Primary = !_config.HasPassword;
         _password.Invalidate();
 
+        _aiState.Text = _config.HasAi ? $"✓ Assistant on · {_config.AiModel}" : "Assistant off (no key)";
+        _aiState.ForeColor = _config.HasAi ? Theme.Ok : Theme.Muted;
+
         var svc = Installer.ServiceStatus();
         _install.Text = svc is null ? "Install and start" : "Reinstall / restart";
         _uninstall.Enabled = svc is not null;
@@ -195,6 +213,25 @@ sealed class SetupForm : Form
         _config.Save(AppPaths.ConfigFile);
         RestartIfRunning();
         return true;
+    }
+
+    void SaveGroqKey()
+    {
+        var key = _groqKey.Text.Trim();
+        if (key.Length > 0 && key.Length < 20)
+        {
+            MessageBox.Show(this, "That doesn't look like a Groq API key. It usually starts with gsk_.", Text);
+            return;
+        }
+        if (key.Length == 0 && _config.HasAi &&
+            MessageBox.Show(this, "Turn the assistant off and forget the saved key?", Text, MessageBoxButtons.OKCancel) != DialogResult.OK)
+            return;
+        _config.GroqApiKey = key;
+        _config.Save(AppPaths.ConfigFile);
+        _groqKey.Text = "";
+        _groqKey.PlaceholderText = _config.HasAi ? "Key saved · paste a new one to replace it" : "gsk_…";
+        RestartIfRunning();
+        RefreshState();
     }
 
     void ChangePassword()

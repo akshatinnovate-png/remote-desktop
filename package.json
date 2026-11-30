@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "jpeg-js": "^0.4.4",
+    "web-push": "^3.6.7",
     "ws": "^8.23.1"
   }
 }

@@ -83,7 +83,7 @@ static class Program
         }
 
         using var host = new WindowsHost(viaService ? AgentService.RequestSas : TrySasDirect);
-        var client = new AgentClient(config, host, new FileService(), StatusInfo.Write);
+        var client = new AgentClient(config, host, new FileService(), AppPaths.DataDir, StatusInfo.Write);
         Log.Write($"[agent] starting. Code {Protocol.FormatCode(config.Code)}, fingerprint {client.Fingerprint}, server {client.WsUrl}");
         if (!viaService)
         {

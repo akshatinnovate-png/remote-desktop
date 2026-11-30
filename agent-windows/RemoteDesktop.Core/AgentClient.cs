@@ -26,11 +26,18 @@ public sealed class AgentClient
     int _failures;
     DateTime _lockedUntil = DateTime.MinValue;
     int _sessions;
+    ClientWebSocket? _control;
+    readonly SemaphoreSlim _controlSend = new(1, 1);
+    readonly Queue<DateTime> _recentAlerts = new();
 
     public string Fingerprint { get; }
     public string WsUrl { get; }
+    public GuestStore Guests { get; }
+    public PushStore Push { get; }
+    internal HttpClient Http { get; } = new() { Timeout = TimeSpan.FromSeconds(90) };
 
-    public AgentClient(AgentConfig config, IAgentHost host, FileService files, Action<AgentStatus>? onStatus = null)
+    // dataDir holds guests.json and alerts.json next to the config.
+    public AgentClient(AgentConfig config, IAgentHost host, FileService files, string dataDir, Action<AgentStatus>? onStatus = null)
     {
         if (!config.HasPassword) throw new InvalidOperationException("Set a password first.");
         if (string.IsNullOrWhiteSpace(config.ServerUrl)) throw new InvalidOperationException("Set the server address first.");
@@ -42,6 +49,8 @@ public sealed class AgentClient
         _idKey = Protocol.ExportRawPublic(_identity.ExportParameters(false));
         Fingerprint = Protocol.Fingerprint(_idKey);
         WsUrl = AgentConfig.ToWebSocketUrl(config.ServerUrl);
+        Guests = new GuestStore(Path.Combine(dataDir, "guests.json"));
+        Push = new PushStore(Path.Combine(dataDir, "alerts.json"));
     }
 
     internal AgentConfig Config => _config;
@@ -96,6 +105,7 @@ public sealed class AgentClient
         using var ws = new ClientWebSocket();
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
         await ws.ConnectAsync(new Uri($"{WsUrl}/ws/agent"), ct);
+        _control = ws;
         while (ws.State == WebSocketState.Open)
         {
             var (type, data) = await WsUtil.ReceiveAsync(ws, 64 * 1024, ct);
@@ -108,6 +118,9 @@ public sealed class AgentClient
                 {
                     var nonce = Convert.FromBase64String((string)msg["nonce"]!);
                     var sig = Protocol.Sign(_identity, Protocol.RegisterSignedData(nonce, _config.Code));
+                    await _controlSend.WaitAsync(ct);
+                    try
+                    {
                     await WsUtil.SendTextAsync(ws, new JsonObject
                     {
                         ["t"] = "register",
@@ -115,6 +128,11 @@ public sealed class AgentClient
                         ["idKey"] = Convert.ToBase64String(_idKey),
                         ["sig"] = Convert.ToBase64String(sig),
                     }, ct);
+                    }
+                    finally
+                    {
+                        _controlSend.Release();
+                    }
                     break;
                 }
                 case "registered":
@@ -129,6 +147,10 @@ public sealed class AgentClient
                         "rate-limited" => "The server is limiting new registrations. Trying again later.",
                         _ => "The server rejected this PC.",
                     });
+                case "notify-gone":
+                    // the phone unsubscribed or the subscription expired
+                    if ((string?)msg["endpoint"] is { } endpoint) Push.RemoveEndpoint(endpoint);
+                    break;
                 case "session":
                 {
                     var sid = (string?)msg["sid"];
@@ -158,6 +180,36 @@ public sealed class AgentClient
         {
             Interlocked.Decrement(ref _sessions);
             Report(true, "Online");
+        }
+    }
+
+    // Security alert to every phone that asked for them (except the one this is about).
+    internal async Task NotifyAsync(string title, string body, string? exceptDevice = null)
+    {
+        lock (_recentAlerts)
+        {
+            while (_recentAlerts.Count > 0 && DateTime.UtcNow - _recentAlerts.Peek() > TimeSpan.FromHours(1)) _recentAlerts.Dequeue();
+            if (_recentAlerts.Count >= 30) return; // don't flood the phone during an attack
+            _recentAlerts.Enqueue(DateTime.UtcNow);
+        }
+        var ws = _control;
+        if (ws is null || ws.State != WebSocketState.Open) return;
+        foreach (var (device, sub) in Push.All())
+        {
+            if (device == exceptDevice) continue;
+            await _controlSend.WaitAsync();
+            try
+            {
+                await WsUtil.SendTextAsync(ws, new JsonObject { ["t"] = "notify", ["sub"] = sub.DeepClone(), ["title"] = title, ["body"] = body }, CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException)
+            {
+                return;
+            }
+            finally
+            {
+                _controlSend.Release();
+            }
         }
     }
 

@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace RemoteDesktop.Core;
 
 public sealed record ScreenInfo(int W, int H, bool Primary, string Name);
@@ -29,6 +31,29 @@ public interface IAgentHost
     void Key(string key, IReadOnlyList<string> mods);
     void Text(string text);
     void SecureAttention();
+
+    // ---------- PC dashboard ----------
+
+    // lock, sleep, restart, shutdown, vol-up, vol-down, mute, play-pause, next, prev, alarm-start, alarm-stop.
+    // Throws (with a user-readable message) if the action failed or is unknown.
+    Task RunActionAsync(string name);
+
+    // battery, cpu, memory, disks, uptime, user, os, volume (see docs/PROTOCOL.md).
+    Task<JsonObject> SystemInfoAsync();
+
+    // Apps with a window in the on-screen session: [{ pid, name, title, mem }].
+    JsonArray RunningApps();
+
+    void CloseApp(int pid);
+
+    Task<string> GetClipboardAsync();
+    Task SetClipboardAsync(string text);
+
+    // Where uploads from the phone go (the signed-in user's Downloads folder).
+    string UploadFolder();
+
+    // Folders searched first (user folders), then the rest (drives).
+    IReadOnlyList<string> SearchRoots();
 }
 
 public static class Log

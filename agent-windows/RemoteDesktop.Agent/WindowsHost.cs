@@ -7,7 +7,7 @@ using RemoteDesktop.Core;
 namespace RemoteDesktop.Agent;
 
 // The real PC: GDI screen capture, SendInput for mouse/keyboard, SendSAS for Ctrl+Alt+Del.
-sealed class WindowsHost : IAgentHost, IDisposable
+sealed partial class WindowsHost : IAgentHost, IDisposable
 {
     readonly DesktopThread _desk = new();
     readonly Func<bool> _requestSas;

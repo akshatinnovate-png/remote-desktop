@@ -37,12 +37,17 @@ const SERVER_MESSAGES = {
 
 export class RemoteSession extends EventTarget {
   // pinnedIdKey: base64 identity key remembered from an earlier connection, or null.
-  constructor({ wsUrl, code, password, pinnedIdKey = null }) {
+  // guest: { id, secret } from a share link, used instead of the password.
+  // device: random id of this phone (so the PC doesn't alert this phone about itself).
+  constructor({ wsUrl, code, password = null, pinnedIdKey = null, guest = null, device = null, expectFingerprint = null }) {
     super();
     this.wsUrl = wsUrl;
     this.code = code;
     this.password = password;
     this.pinnedIdKey = pinnedIdKey;
+    this.guest = guest;
+    this.device = device;
+    this.expectFingerprint = expectFingerprint;
     this.stage = 'idle';
     this.closed = false;
     this.recvChain = Promise.resolve();
@@ -126,6 +131,7 @@ export class RemoteSession extends EventTarget {
       if (isText) {
         const msg = JSON.parse(data);
         if (msg.t === 'denied') {
+          if (msg.reason === 'guest-expired') return this.fail('guest-expired', 'This share link has expired or was turned off by the owner.');
           if (msg.reason === 'locked-out') {
             return this.fail('locked-out', `Too many wrong passwords. Try again in ${formatWait(msg.retryAfter)}.`, { retryAfter: msg.retryAfter });
           }
@@ -172,6 +178,11 @@ export class RemoteSession extends EventTarget {
       );
     }
     if (this.pinnedIdKey) return this.authenticate();
+    // Share links carry the start of the PC's fingerprint, so guests are checked automatically.
+    if (this.expectFingerprint) {
+      if (this.fingerprint.replaceAll(' ', '').startsWith(this.expectFingerprint.toUpperCase())) return this.authenticate();
+      return this.fail('identity', 'This link does not match the PC that answered. Not connecting.');
+    }
     // First connection to this code: let the user compare fingerprints first.
     this.stage = 'confirm';
     this.emit('identity', { fingerprint: this.fingerprint, idKey: hello.idKey, name: hello.name, pinned: false });
@@ -187,7 +198,9 @@ export class RemoteSession extends EventTarget {
     this.setStage('authenticating');
     const { hello } = this;
     const agentEph = unb64(hello.eph);
-    const pwKey = await derivePasswordKey(this.password, unb64(hello.salt), hello.iterations);
+    const pwKey = this.guest
+      ? new Uint8Array(await crypto.subtle.digest('SHA-256', base64UrlToBytes(this.guest.secret)))
+      : await derivePasswordKey(this.password, unb64(hello.salt), hello.iterations);
     this.password = null;
     const mine = await generateEphemeral();
     const key = await deriveSessionKey({
@@ -199,24 +212,35 @@ export class RemoteSession extends EventTarget {
       phoneEph: mine.publicRaw,
     });
     this.channel = new SecureChannel(key, DIR.PHONE);
-    const proof = await this.channel.seal(encodeJson({ t: 'auth', proof: AUTH_PROOF_TEXT }));
-    this.ws.send(JSON.stringify({ t: 'auth', eph: b64(mine.publicRaw), proof: b64(proof) }));
+    const proof = await this.channel.seal(encodeJson({ t: 'auth', proof: AUTH_PROOF_TEXT, ...(this.device ? { device: this.device } : {}) }));
+    this.ws.send(JSON.stringify({ t: 'auth', eph: b64(mine.publicRaw), proof: b64(proof), ...(this.guest ? { guest: this.guest.id } : {}) }));
   }
 
   send(obj) {
-    if (this.stage !== 'open' || this.closed) return;
-    const sealed = this.channel.seal(encodeJson(obj));
+    this.sendPlain(encodeJson(obj));
+  }
+
+  // Sends an already-encoded plaintext message (e.g. a file chunk for an upload).
+  // Returns a promise that resolves once it has been handed to the socket.
+  sendPlain(plain) {
+    if (this.stage !== 'open' || this.closed) return Promise.resolve();
+    const sealed = this.channel.seal(plain);
     this.sendChain = this.sendChain
       .then(async () => {
         const rec = await sealed;
         if (this.ws.readyState === WebSocket.OPEN) this.ws.send(rec);
       })
       .catch(() => {});
+    return this.sendChain;
   }
 
   ack(id) {
     this.send({ t: 'ack', id });
   }
+}
+
+function base64UrlToBytes(s) {
+  return unb64(s.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - (s.length % 4)) % 4));
 }
 
 function formatWait(seconds) {

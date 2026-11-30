@@ -14,6 +14,13 @@ public sealed class AgentConfig
     public string? PasswordKey { get; set; }
     public int PasswordIterations { get; set; }
 
+    // AI assistant (Groq, OpenAI-compatible API). Empty key = assistant off.
+    public string GroqApiKey { get; set; } = "";
+    public string AiModel { get; set; } = "openai/gpt-oss-120b";
+    public string AiBaseUrl { get; set; } = "https://api.groq.com/openai/v1";
+
+    public bool HasAi => !string.IsNullOrWhiteSpace(GroqApiKey);
+
     static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     public bool HasPassword => !string.IsNullOrEmpty(PasswordKey) && !string.IsNullOrEmpty(PasswordSalt) && PasswordIterations > 0;

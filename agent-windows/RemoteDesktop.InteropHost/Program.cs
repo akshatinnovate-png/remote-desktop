@@ -1,4 +1,4 @@
-// Usage: InteropHost --server ws://127.0.0.1:1234 --password PW --state FILE --files DIR
+// Usage: InteropHost --server ws://127.0.0.1:1234 --password PW --state FILE --files DIR [--ai-url URL]
 // Prints "READY <code> <fingerprint>" once registered, then "EVENT <json>" per input.
 using System.Text.Json.Nodes;
 using RemoteDesktop.Core;
@@ -13,11 +13,16 @@ var cfg = AgentConfig.LoadOrCreate(opts["state"]);
 cfg.ServerUrl = opts["server"];
 if (opts.TryGetValue("password", out var pw)) cfg.SetPassword(pw);
 if (opts.TryGetValue("code", out var code)) cfg.Code = code;
+if (opts.TryGetValue("ai-url", out var aiUrl))
+{
+    cfg.AiBaseUrl = aiUrl;
+    cfg.GroqApiKey = "test-key";
+}
 cfg.Save(opts["state"]);
 
-var host = new FakeHost();
+var host = new FakeHost(opts["files"]);
 var ready = false;
-var agent = new AgentClient(cfg, host, new FileService(opts["files"]), s =>
+var agent = new AgentClient(cfg, host, new FileService(opts["files"]), Path.GetDirectoryName(Path.GetFullPath(opts["state"]))!, s =>
 {
     if (s.Online && !ready)
     {
@@ -63,8 +68,9 @@ static class SelfTest
     }
 }
 
-sealed class FakeHost : IAgentHost
+sealed class FakeHost(string filesRoot) : IAgentHost
 {
+    string _clipboard = "";
     // Smallest useful stand-in for a JPEG: SOI ... EOI markers.
     static readonly byte[] Jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0xFF, 0xD9];
     int _changes = 1;
@@ -104,4 +110,49 @@ sealed class FakeHost : IAgentHost
         _desktop = _desktop == "normal" ? "locked" : "normal";
         Emit(new JsonObject { ["type"] = "sas" });
     }
+
+    public Task RunActionAsync(string name)
+    {
+        string[] known = ["lock", "sleep", "restart", "shutdown", "vol-up", "vol-down", "mute", "play-pause", "next", "prev", "alarm-start", "alarm-stop"];
+        if (!known.Contains(name)) throw new InvalidOperationException($"Unknown action '{name}'.");
+        Emit(new JsonObject { ["type"] = "action", ["name"] = name });
+        return Task.CompletedTask;
+    }
+
+    public Task<JsonObject> SystemInfoAsync() => Task.FromResult(new JsonObject
+    {
+        ["battery"] = new JsonObject { ["percent"] = 76, ["charging"] = true },
+        ["cpu"] = 12.5,
+        ["memory"] = new JsonObject { ["used"] = 6L << 30, ["total"] = 16L << 30 },
+        ["disks"] = new JsonArray(new JsonObject { ["name"] = "C:", ["free"] = 120L << 30, ["total"] = 512L << 30 }),
+        ["uptime"] = 3600 * 5,
+        ["user"] = "tester",
+        ["os"] = "Fake Windows",
+        ["volume"] = new JsonObject { ["level"] = 40, ["muted"] = false },
+    });
+
+    public JsonArray RunningApps() =>
+    [
+        new JsonObject { ["pid"] = 101, ["name"] = "notepad", ["title"] = "notes.txt - Notepad", ["mem"] = 20L << 20 },
+        new JsonObject { ["pid"] = 202, ["name"] = "chrome", ["title"] = "News - Google Chrome", ["mem"] = 900L << 20 },
+    ];
+
+    public void CloseApp(int pid)
+    {
+        if (pid is not (101 or 202)) throw new InvalidOperationException("That app is not running.");
+        Emit(new JsonObject { ["type"] = "close", ["pid"] = pid });
+    }
+
+    public Task<string> GetClipboardAsync() => Task.FromResult(_clipboard);
+
+    public Task SetClipboardAsync(string text)
+    {
+        _clipboard = text;
+        Emit(new JsonObject { ["type"] = "clipboard", ["text"] = text });
+        return Task.CompletedTask;
+    }
+
+    public string UploadFolder() => Path.Combine(filesRoot, "uploads");
+
+    public IReadOnlyList<string> SearchRoots() => [filesRoot];
 }

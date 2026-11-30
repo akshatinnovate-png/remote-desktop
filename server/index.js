@@ -14,11 +14,13 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { Registry } from './registry.js';
 import { RateLimiter } from './ratelimit.js';
+import { loadVapidKeys, PushSender, validSubscription } from './push.js';
 import { normalizeCode, registerSignedData, verify, unb64, PROTOCOL_VERSION } from '../public/js/protocol.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 const MIME = {
+  '.woff2': 'font/woff2',
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -52,8 +54,12 @@ export function createAppServer({
   trustProxy = process.env.TRUST_PROXY === '1',
   allowedOrigins = (process.env.ALLOWED_ORIGINS ?? '').split(',').filter(Boolean),
   log = (...args) => console.log(new Date().toISOString(), ...args),
+  pushSend, // for tests: replaces the real Web Push delivery
 } = {}) {
   const registry = new Registry(dataDir);
+  const vapid = loadVapidKeys(dataDir, process.env, log);
+  const push = new PushSender({ keys: vapid, ...(pushSend ? { send: pushSend } : {}) });
+  const alertLimiter = new RateLimiter({ limit: 60, windowMs: 3_600_000 });
   const phoneLimiter = new RateLimiter({ limit: 30, windowMs: 60_000 });
   const agentLimiter = new RateLimiter({ limit: 30, windowMs: 60_000 });
   const newCodeLimiter = new RateLimiter({ limit: 10, windowMs: 3_600_000 });
@@ -61,9 +67,16 @@ export function createAppServer({
   const agents = new Map(); // code -> { ws, sessions: Set<sid> }
   const pending = new Map(); // sid -> { phone, token, code, timer }
 
-  const server = http.createServer((req, res) => serveStatic(req, res, publicDir));
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/push-key' && req.method === 'GET') {
+      res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify({ key: vapid.publicKey }));
+      return;
+    }
+    serveStatic(req, res, publicDir);
+  });
 
   const agentWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  // (notify messages carry a push subscription, well under 64 KB)
   const phoneWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   const relayWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   const allWss = [agentWss, phoneWss, relayWss];
@@ -159,6 +172,13 @@ export function createAppServer({
         agents.set(code, { ws, sessions: new Set() });
         sendJson(ws, { t: 'registered', code });
         log(`[agent] online ${code}`);
+      } else if (msg.t === 'notify' && code) {
+        // Security alert from the PC to one of its subscribed phones.
+        if (!validSubscription(msg.sub) || !alertLimiter.take(code)) return;
+        const title = String(msg.title ?? '').slice(0, 80);
+        const body = String(msg.body ?? '').slice(0, 300);
+        const result = await push.send(msg.sub, { title, body });
+        if (result === 'gone') sendJson(ws, { t: 'notify-gone', endpoint: msg.sub.endpoint });
       } else if (msg.t === 'reject' && code) {
         const p = pending.get(msg.sid);
         if (p && p.code === code) {
@@ -300,7 +320,7 @@ export function createAppServer({
 
   async function close() {
     clearInterval(heartbeat);
-    for (const l of [phoneLimiter, agentLimiter, newCodeLimiter]) l.stop();
+    for (const l of [phoneLimiter, agentLimiter, newCodeLimiter, alertLimiter]) l.stop();
     for (const wss of allWss) for (const ws of wss.clients) ws.terminate();
     await new Promise((resolve) => server.close(resolve));
   }
@@ -354,7 +374,7 @@ function serveStatic(req, res, publicDir) {
       ...headers,
       'Content-Type': MIME[ext] ?? 'application/octet-stream',
       'Content-Length': st.size,
-      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
+      'Cache-Control': ext === '.html' || pathname === '/sw.js' ? 'no-cache' : 'public, max-age=300',
     });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(file).pipe(res);
