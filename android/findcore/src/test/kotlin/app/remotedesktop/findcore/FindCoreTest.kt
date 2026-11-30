@@ -69,16 +69,73 @@ class FindCoreTest {
         assertEquals(1.5, FindProtocol.openReport(pcBox, mine).getDouble("lat"))
     }
 
-    private class FakeActions : PhoneActions {
+    private class FakeActions(private val canScreen: Boolean = true) : PhoneActions {
         var ringing = false
         var paired: PairedPc? = null
+        var screenKey: ByteArray? = null
+        val taps = mutableListOf<Pair<Double, Double>>()
+        val globals = mutableListOf<String>()
         override fun ring(message: String) { ringing = true }
         override fun stopRinging() { ringing = false }
         override fun locate() = JSONObject().put("lat", 1.0).put("lon", 2.0)
         override fun deviceName() = "Test phone"
         override fun model() = "Model X"
         override fun onPaired(pc: PairedPc?) { paired = pc }
+        override fun startScreen(screenKey: ByteArray): IntArray? { this.screenKey = screenKey; return if (canScreen) intArrayOf(360, 760) else null }
+        override fun stopScreen() { screenKey = null }
+        override fun tap(x: Double, y: Double) { taps.add(x to y) }
+        override fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int) {}
+        override fun global(key: String) { globals.add(key) }
     }
+
+    @Test
+    fun frameRoundTrips() {
+        val key = Crypto.randomBytes(32)
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3)
+        val sealed = FindProtocol.sealFrame(key, 360, 760, jpeg)
+        val plain = Crypto.open(key, sealed)
+        assertEquals(360, (plain[0].toInt() and 0xff shl 8) or (plain[1].toInt() and 0xff))
+        assertEquals(760, (plain[2].toInt() and 0xff shl 8) or (plain[3].toInt() and 0xff))
+        assertContentEquals(jpeg, plain.copyOfRange(4, plain.size))
+    }
+
+    @Test
+    fun brainStartsScreenTapsAndRejectsWhenUnavailable() {
+        val box = Crypto.privateFromPkcs8(bytes(device, "boxPrivate"))
+        val idKey = bytes(pc, "idKey")
+        fun run(actions: FakeActions, cmd: JSONObject): JSONObject {
+            val brain = PhoneBrain(box, actions, PairedPc(idKey, "PC", Crypto.unb64(pc.getString("boxPub"))), clock = { cmd.getLong("ts") })
+            val sealed = signedCommand(cmd)
+            val reply = brain.handle(sealed.first, sealed.second, idKey)!!
+            return FindProtocol.openReply(sealed.third, reply)
+        }
+        val ok = FakeActions()
+        assertEquals(true, run(ok, cmd("screen", JSONObject().put("action", "start"))).getBoolean("ok"))
+        assertNotNull(ok.screenKey)
+        assertEquals("no-screen", run(FakeActions(canScreen = false), cmd("screen", JSONObject().put("action", "start"))).getString("error"))
+        val tapActions = FakeActions()
+        run(tapActions, cmd("tap", JSONObject().put("x", 0.4).put("y", 0.6)))
+        run(tapActions, cmd("global", JSONObject().put("key", "home")))
+        assertEquals(listOf(0.4 to 0.6), tapActions.taps)
+        assertEquals(listOf("home"), tapActions.globals)
+    }
+
+    private var nonceCounter = 0
+    private fun cmd(op: String, extra: JSONObject) = JSONObject(extra.toString()).put("op", op).put("ts", System.currentTimeMillis()).put("nonce", "n${nonceCounter++}")
+
+    // Signs & encrypts a command to the device, as the PC would. Returns (blob, sig, replyKey).
+    private fun signedCommand(command: JSONObject): Triple<ByteArray, ByteArray, ByteArray> {
+        val eph = Crypto.generateKeyPair()
+        val ephPub = Crypto.rawPublic(eph.public)
+        val shared = Crypto.ecdh(eph.private, bytes(device, "boxPub"))
+        val key = Crypto.hkdf(shared, ephPub, "prd-cmd-v1")
+        val replyKey = Crypto.hkdf(shared, ephPub, "prd-reply-v1")
+        val blob = ephPub + Crypto.seal(key, Crypto.utf8(command.toString()))
+        val pcPriv = Crypto.privateFromPkcs8(bytes(pcKeys, "idPrivate"))
+        val sig = Crypto.sign(pcPriv, Crypto.concat(Crypto.ascii("prd-cmd-sig-v1"), blob))
+        return Triple(blob, sig, replyKey)
+    }
+    private val pcKeys get() = v.getJSONObject("pcKeys")
 
     @Test
     fun brainPairsChecksAndRefusesReplays() {

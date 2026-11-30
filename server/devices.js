@@ -13,6 +13,7 @@ import { RateLimiter } from './ratelimit.js';
 
 const COMMAND_TIMEOUT_MS = 45_000; // locating can take a while
 const MAX_BLOB = 8 * 1024;
+const MAX_FRAME = 700 * 1024; // base64 of one screen JPEG
 
 export class DeviceHub {
   constructor({ dataDir, registry, log }) {
@@ -20,6 +21,7 @@ export class DeviceHub {
     this.log = log;
     this.devices = new Map(); // code -> { ws, signPub, boxPub, name, regNonce, regSig }
     this.waiting = new Map(); // server req id -> { owner, req, timer }
+    this.screenViewers = new Map(); // device code -> owner ws currently watching its screen
     this.cmdLimiter = new RateLimiter({ limit: 60, windowMs: 60_000 });
     this.reportFile = dataDir ? path.join(dataDir, 'reports.json') : null;
     this.reports = new Map(); // code -> { blob, at }
@@ -89,6 +91,11 @@ export class DeviceHub {
         if (blob.length > MAX_BLOB * 2) return;
         this.reports.set(code, { blob, at: Date.now() });
         this.saveReports();
+      } else if (msg.t === 'frame' && code) {
+        // Screen frame from the phone: forward to the one PC watching it.
+        const viewer = this.screenViewers.get(code);
+        const blob = String(msg.blob ?? '');
+        if (viewer && viewer.readyState === WebSocket.OPEN && blob.length <= MAX_FRAME) send(viewer, { t: 'frame', blob });
       }
     });
     ws.on('close', () => {
@@ -148,9 +155,19 @@ export class DeviceHub {
       } else if (msg.t === 'last') {
         const r = this.reports.get(device);
         send(ws, { t: 'last', req: msg.req, blob: r?.blob ?? null, at: r?.at ?? null, online: this.devices.has(device) });
+      } else if (msg.t === 'watch') {
+        // Route this phone's screen frames to this PC. (The phone only sends frames after
+        // a valid signed screen-start command, and frames are encrypted, so routing alone
+        // grants nothing.) One viewer per phone.
+        this.screenViewers.set(device, ws);
+      } else if (msg.t === 'unwatch') {
+        if (this.screenViewers.get(device) === ws) this.screenViewers.delete(device);
       }
     });
-    ws.on('close', () => clearTimeout(timer));
+    ws.on('close', () => {
+      clearTimeout(timer);
+      for (const [dev, viewer] of this.screenViewers) if (viewer === ws) this.screenViewers.delete(dev);
+    });
     ws.on('error', () => {});
   }
 }

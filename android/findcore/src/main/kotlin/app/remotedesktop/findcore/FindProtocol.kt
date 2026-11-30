@@ -23,7 +23,7 @@ object FindProtocol {
     fun registerSignedData(nonce: ByteArray, boxPub: ByteArray, name: String) =
         Crypto.concat(Crypto.ascii(LABEL_DEVICE), nonce, boxPub, Crypto.utf8(name))
 
-    class OpenedCommand(val command: JSONObject, val replyKey: ByteArray)
+    class OpenedCommand(val command: JSONObject, val replyKey: ByteArray, val screenKey: ByteArray)
 
     /** Decrypts a command sent to this phone. Throws if it wasn't encrypted for our box key. */
     fun openCommand(boxPrivate: PrivateKey, blob: ByteArray): OpenedCommand {
@@ -31,8 +31,15 @@ object FindProtocol {
         val shared = Crypto.ecdh(boxPrivate, ephPub)
         val key = Crypto.hkdf(shared, ephPub, "prd-cmd-v1")
         val replyKey = Crypto.hkdf(shared, ephPub, "prd-reply-v1")
+        val screenKey = Crypto.hkdf(shared, ephPub, "prd-screen-v1")
         val plain = Crypto.open(key, blob.copyOfRange(65, blob.size))
-        return OpenedCommand(JSONObject(String(plain, Charsets.UTF_8)), replyKey)
+        return OpenedCommand(JSONObject(String(plain, Charsets.UTF_8)), replyKey, screenKey)
+    }
+
+    /** Encrypts one screen frame for the PC: [w u16-be, h u16-be, jpeg]. */
+    fun sealFrame(screenKey: ByteArray, w: Int, h: Int, jpeg: ByteArray): ByteArray {
+        val head = byteArrayOf((w shr 8).toByte(), w.toByte(), (h shr 8).toByte(), h.toByte())
+        return Crypto.seal(screenKey, head + jpeg)
     }
 
     fun verifyCommand(pcIdKey: ByteArray, blob: ByteArray, sig: ByteArray) =

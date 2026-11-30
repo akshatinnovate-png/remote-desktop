@@ -57,6 +57,20 @@
                 android:value="Keeps a connection to the user's own server so their PC can ring and locate this phone when it is lost." />
         </service>
 
+        <!-- Optional screen sharing with the paired PC (switched on by the user in Accessibility settings) -->
+        <service
+            android:name=".ScreenService"
+            android:exported="true"
+            android:label="@string/screen_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
         <receiver
             android:name=".BootReceiver"
             android:exported="true">

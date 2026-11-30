@@ -10,6 +10,27 @@ namespace RemoteDesktop.Core;
 // A phone paired for "find my phone" (Android companion app).
 public sealed record PairedPhone(string Code, string SignPub, string BoxPub, string Name);
 
+// A live screen-sharing session. Dispose (or StopAsync) to stop.
+public sealed class ScreenSession(PhoneLink link, PairedPhone phone) : IAsyncDisposable
+{
+    bool _stopped;
+
+    public Task TapAsync(double x, double y) => link.CommandAsync(phone, "tap", new JsonObject { ["x"] = x, ["y"] = y });
+    public Task SwipeAsync(double x1, double y1, double x2, double y2, int ms = 250) =>
+        link.CommandAsync(phone, "swipe", new JsonObject { ["x1"] = x1, ["y1"] = y1, ["x2"] = x2, ["y2"] = y2, ["ms"] = ms });
+    // key: "back", "home", "recents", "notifications", "lock".
+    public Task GlobalAsync(string key) => link.CommandAsync(phone, "global", new JsonObject { ["key"] = key });
+
+    public async Task StopAsync()
+    {
+        if (_stopped) return;
+        _stopped = true;
+        await link.StopScreenAsync(phone);
+    }
+
+    public async ValueTask DisposeAsync() => await StopAsync();
+}
+
 public sealed class PhoneException(string message) : Exception(message);
 
 // PC side of find-my-phone (docs/FIND-MY-PHONE.md): connects to the server as the
@@ -28,6 +49,8 @@ public sealed class PhoneLink : IAsyncDisposable
     readonly CancellationTokenSource _cts = new();
     int _req;
     Task? _loop;
+    byte[]? _screenKey;
+    Action<int, int, byte[]>? _onFrame;
 
     PhoneLink(AgentConfig config) => _config = config;
 
@@ -80,7 +103,14 @@ public sealed class PhoneLink : IAsyncDisposable
             while (_ws.State == WebSocketState.Open)
             {
                 var msg = await ReceiveAsync(_cts.Token);
-                if ((int?)msg["req"] is { } req && _pending.TryRemove(req, out var tcs)) tcs.TrySetResult(msg);
+                if ((string?)msg["t"] == "frame")
+                {
+                    OnFrame(msg);
+                }
+                else if ((int?)msg["req"] is { } req && _pending.TryRemove(req, out var tcs))
+                {
+                    tcs.TrySetResult(msg);
+                }
             }
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or PhoneException or ObjectDisposedException)
@@ -172,6 +202,97 @@ public sealed class PhoneLink : IAsyncDisposable
         var error = new JsonObject { ["ok"] = false, ["error"] = (string?)res["error"] ?? "failed" };
         if (res["last"] is JsonObject last && TryOpenReport(last) is { } report) error["last"] = report;
         return error;
+    }
+
+    // ---------- screen sharing ----------
+
+    // Starts viewing the phone's screen. onFrame(w, h, jpeg) runs for each frame (on the
+    // read-loop thread). Returns a session for control and stopping, or throws if the phone
+    // can't (accessibility off, not paired). Only one viewer per phone.
+    public async Task<ScreenSession> StartScreenAsync(PairedPhone phone, Action<int, int, byte[]> onFrame)
+    {
+        await SendAsync(new JsonObject { ["t"] = "watch", ["device"] = phone.Code }, _cts.Token);
+        var command = new JsonObject { ["op"] = "screen", ["action"] = "start" };
+        command["ts"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        command["nonce"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(12));
+
+        using var eph = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        var ephRaw = Protocol.ExportRawPublic(eph.ExportParameters(false));
+        using var deviceBox = ECDiffieHellman.Create(Protocol.ImportRawPublic(Convert.FromBase64String(phone.BoxPub)));
+        var shared = eph.DeriveRawSecretAgreement(deviceBox.PublicKey);
+        var key = HKDF.DeriveKey(HashAlgorithmName.SHA256, shared, 32, ephRaw, Encoding.ASCII.GetBytes("prd-cmd-v1"));
+        var replyKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, shared, 32, ephRaw, Encoding.ASCII.GetBytes("prd-reply-v1"));
+        var screenKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, shared, 32, ephRaw, Encoding.ASCII.GetBytes("prd-screen-v1"));
+        CryptographicOperations.ZeroMemory(shared);
+
+        var blob = Protocol.Concat(ephRaw, Seal(key, Encoding.UTF8.GetBytes(command.ToJsonString())));
+        using var id = _config.LoadIdentity();
+        var sig = Protocol.Sign(id, Protocol.Concat(LabelCmdSig, blob));
+
+        _screenKey = screenKey;
+        _onFrame = onFrame;
+        try
+        {
+            var res = await CallAsync(new JsonObject
+            {
+                ["t"] = "cmd",
+                ["device"] = phone.Code,
+                ["blob"] = Convert.ToBase64String(blob),
+                ["sig"] = Convert.ToBase64String(sig),
+                ["idKey"] = Convert.ToBase64String(_config.IdentityPublicRaw()),
+            }, TimeSpan.FromSeconds(30));
+            var reply = (string?)res["t"] == "reply" ? JsonNode.Parse(Open(replyKey, Convert.FromBase64String((string)res["blob"]!))) as JsonObject : null;
+            if (reply is null || (bool?)reply["ok"] != true)
+            {
+                await StopScreenAsync(phone);
+                throw new PhoneException(reply is null
+                    ? ErrorText((string?)res["error"])
+                    : (string?)reply["error"] == "no-screen"
+                        ? "Screen sharing is off on the phone. Open Phone Finder → Screen sharing and turn it on."
+                        : ErrorText((string?)reply["error"]));
+            }
+            return new ScreenSession(this, phone);
+        }
+        catch
+        {
+            _screenKey = null;
+            _onFrame = null;
+            throw;
+        }
+    }
+
+    void OnFrame(JsonObject msg)
+    {
+        var key = _screenKey;
+        var cb = _onFrame;
+        if (key is null || cb is null || (string?)msg["blob"] is not { } b64) return;
+        try
+        {
+            var plain = Open(key, Convert.FromBase64String(b64));
+            if (plain.Length < 4) return;
+            int w = (plain[0] << 8) | plain[1];
+            int h = (plain[2] << 8) | plain[3];
+            cb(w, h, plain[4..]);
+        }
+        catch (Exception ex) when (ex is CryptographicException or FormatException)
+        {
+            // a corrupt or stale frame: skip it
+        }
+    }
+
+    internal async Task StopScreenAsync(PairedPhone phone)
+    {
+        _screenKey = null;
+        _onFrame = null;
+        try
+        {
+            await SendAsync(new JsonObject { ["t"] = "unwatch", ["device"] = phone.Code }, _cts.Token);
+            await CommandAsync(phone, "screen", new JsonObject { ["action"] = "stop" });
+        }
+        catch (Exception ex) when (ex is PhoneException or System.Net.WebSockets.WebSocketException or ObjectDisposedException)
+        {
+            // best effort; the phone also stops on its own when frames stop being watched
+        }
     }
 
     // Last location the phone reported (it reports every 30 minutes), or null.

@@ -72,5 +72,30 @@ paired) `idKey` isn't its PC's key. Before pairing it only accepts `pair`.
 | `stop` | | `{ok}` |
 | `locate` | | `{ok, lat, lon, acc, at, provider, locOn, battery, charging, last?}` |
 | `unpair` | | `{ok}` |
+| `screen` | `action`: `start` / `stop` | `{ok, w, h}` or `{ok:false, error:"no-screen"}` |
+| `tap` | `x`, `y` (0..1) | `{ok}` |
+| `swipe` | `x1`, `y1`, `x2`, `y2`, `ms` | `{ok}` |
+| `global` | `key`: back, home, recents, notifications, lock | `{ok}` |
 
 Errors: `{ok:false, error:"bad-signature"|"stale"|"not-paired"|"unknown-op"}`.
+
+## Screen sharing
+
+Optional, Android 11+. The user switches on **Phone Finder screen sharing** once in
+Settings → Accessibility. An accessibility service can take screenshots and perform
+gestures without the "Start now" prompt screen recording normally needs; Android rate-limits
+these screenshots, so the view is a few frames a second, not video. Windows that block
+capture (banking apps, password fields) appear black.
+
+1. PC → server `{"t":"watch","device"}`: route that phone's frames to this connection
+   (one viewer per phone; routing alone grants nothing).
+2. PC → phone: signed `screen` / `start` command. The phone and PC both derive
+   `screenKey = HKDF(command's ECDH secret, salt = E.pub, info = "prd-screen-v1")`.
+3. Phone → server `{"t":"frame","blob"}`, `blob = iv ‖ AES-GCM(screenKey, iv, w u16 ‖ h u16 ‖ jpeg)`;
+   the server forwards `{"t":"frame","blob"}` to the watching PC. Unchanged screens are
+   skipped (one frame at least every 5 s); frames are dropped if the connection is backed up.
+4. Taps, swipes and buttons are ordinary signed commands.
+5. PC: `screen` / `stop`, then `{"t":"unwatch","device"}`. The phone also stops when its
+   connection drops or after 15 minutes, and the user can stop it from the notification
+   that shows the whole time it is shared.
+

@@ -8,7 +8,7 @@ import path from 'node:path';
 import WebSocket from 'ws';
 import { createAppServer } from '../server/index.js';
 import { generateIdentity, sign, verify, b64, unb64, concat, generateCode } from '../public/js/protocol.js';
-import { deviceCode, normalizeDeviceCode, formatDeviceCode, ownerSignedData, registerSignedData, sealCommand, openReply, openReport, generateBoxKey } from '../server/device-crypto.js';
+import { deviceCode, normalizeDeviceCode, formatDeviceCode, ownerSignedData, registerSignedData, sealCommand, openReply, openReport, openFrame, generateBoxKey } from '../server/device-crypto.js';
 import { FakePhone } from '../tools/fake-phone.js';
 
 let app, wsUrl, phone, pc;
@@ -161,6 +161,74 @@ test('"last seen" reports are stored by the server but only readable by the PC',
   assert.equal(report.lat, 12.9716);
   // The server's copy is ciphertext.
   assert.ok(!Buffer.from(unb64(last.blob)).toString('latin1').includes('12.9716'));
+  o.close();
+});
+
+test('screen sharing: the PC starts it, frames are routed and decrypt with the screen key', async () => {
+  const o = await owner();
+  const device = await o.call({ t: 'lookup', device: phone.code });
+  // Must be paired first.
+  await command(o, device, 'pair', { pcName: 'DESKTOP-TEST', pcBox: b64(pc.box.publicRaw) });
+
+  o.ws.send(JSON.stringify({ t: 'watch', device: phone.code }));
+  const frames = [];
+  o.ws.on('message', (d) => {
+    const m = JSON.parse(d.toString());
+    if (m.t === 'frame') frames.push(m.blob);
+  });
+
+  const { blob, sig, replyKey, screenKey } = await sealCommand({
+    pcIdentityPrivate: pc.identity.privateKey,
+    deviceBoxPub: unb64(device.boxPub),
+    command: { op: 'screen', action: 'start', ts: Date.now(), nonce: crypto.randomUUID() },
+  });
+  const started = await o.call({ t: 'cmd', device: phone.code, blob: b64(blob), sig: b64(sig), idKey: b64(pc.identity.publicRaw) });
+  assert.equal((await openReply(replyKey, unb64(started.blob))).ok, true);
+
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(frames.length >= 2, `got ${frames.length} frames`);
+  const frame = await openFrame(screenKey, unb64(frames[0]));
+  assert.equal(frame.w, phone.screen.w);
+  assert.deepEqual([...frame.jpeg.subarray(0, 2)], [0xff, 0xd8]);
+
+  await command(o, device, 'screen', { action: 'stop' });
+  o.ws.send(JSON.stringify({ t: 'unwatch', device: phone.code }));
+  const count = frames.length;
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(frames.length - count <= 1, 'frames stop after unwatch');
+  o.close();
+});
+
+test('taps and global buttons during screen sharing reach the phone', async () => {
+  const o = await owner();
+  const device = await o.call({ t: 'lookup', device: phone.code });
+  phone.taps = [];
+  phone.globals = [];
+  await command(o, device, 'tap', { x: 0.5, y: 0.3 });
+  await command(o, device, 'global', { key: 'home' });
+  assert.deepEqual(phone.taps, [{ x: 0.5, y: 0.3 }]);
+  assert.deepEqual(phone.globals, ['home']);
+  o.close();
+});
+
+test('a phone without the screen feature refuses screen sharing', async () => {
+  const noScreen = new FakePhone({ serverUrl: wsUrl, name: 'Old Phone', canScreen: false });
+  await noScreen.start();
+  const other = await generateIdentity();
+  const code = generateCode();
+  app.registry.claim(code, b64(other.publicRaw));
+  const o = await owner(other, code);
+  const device = await o.call({ t: 'lookup', device: noScreen.code });
+  const paired = await (async () => {
+    const { blob, sig, replyKey } = await sealCommand({ pcIdentityPrivate: other.privateKey, deviceBoxPub: unb64(device.boxPub), command: { op: 'pair', pcName: 'X', pcBox: b64((await generateBoxKey()).publicRaw), ts: Date.now(), nonce: 'p1' } });
+    const r = await o.call({ t: 'cmd', device: noScreen.code, blob: b64(blob), sig: b64(sig), idKey: b64(other.publicRaw) });
+    return openReply(replyKey, unb64(r.blob));
+  })();
+  assert.equal(paired.ok, true);
+  const { blob, sig, replyKey } = await sealCommand({ pcIdentityPrivate: other.privateKey, deviceBoxPub: unb64(device.boxPub), command: { op: 'screen', action: 'start', ts: Date.now(), nonce: 's1' } });
+  const r = await o.call({ t: 'cmd', device: noScreen.code, blob: b64(blob), sig: b64(sig), idKey: b64(other.publicRaw) });
+  assert.deepEqual(await openReply(replyKey, unb64(r.blob)), { ok: false, error: 'no-screen' });
+  noScreen.stop();
   o.close();
 });
 

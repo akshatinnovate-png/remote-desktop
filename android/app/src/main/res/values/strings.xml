@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Phone Finder</string>
+    <string name="screen_service_label">Phone Finder screen sharing</string>
+    <string name="screen_service_description">Lets your paired Remote Desktop PC see this screen and tap on it, without asking every time. Nothing is shared until you start it from the PC, a notification shows while it is shared, and you can stop it from that notification. Apps that hide their content (like banking apps) appear black.</string>
 </resources>

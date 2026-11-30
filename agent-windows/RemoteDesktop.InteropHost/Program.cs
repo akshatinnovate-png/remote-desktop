@@ -181,6 +181,21 @@ static class PhoneCli
                 cfg.Save(opts["state"]);
                 result = new JsonObject { ["ok"] = true, ["code"] = phone.Code, ["name"] = phone.Name };
             }
+            else if (op == "screen")
+            {
+                var phone = cfg.Phones.Single(p => p.Code == PhoneLink.NormalizeCode(opts["device"]));
+                var frames = 0;
+                var first = (W: 0, H: 0, Len: 0);
+                await using var session = await link.StartScreenAsync(phone, (w, h, jpeg) =>
+                {
+                    if (Interlocked.Increment(ref frames) == 1) first = (w, h, jpeg.Length);
+                });
+                await session.TapAsync(0.5, 0.25);
+                await session.GlobalAsync("home");
+                await Task.Delay(500);
+                await session.StopAsync();
+                result = new JsonObject { ["ok"] = true, ["frames"] = frames, ["w"] = first.W, ["h"] = first.H, ["jpegLen"] = first.Len };
+            }
             else
             {
                 var phone = cfg.Phones.Single(p => p.Code == PhoneLink.NormalizeCode(opts["device"]));

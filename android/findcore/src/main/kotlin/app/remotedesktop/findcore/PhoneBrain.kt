@@ -19,6 +19,15 @@ interface PhoneActions {
     fun deviceName(): String
     fun model(): String
     fun onPaired(pc: PairedPc?)
+
+    /** Start sending screen frames (encrypted with screenKey). Returns [w, h], or null if it can't. */
+    fun startScreen(screenKey: ByteArray): IntArray?
+    fun stopScreen()
+    /** x, y are 0..1 of the screen. */
+    fun tap(x: Double, y: Double)
+    fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int)
+    /** key: back, home, recents, notifications, lock. */
+    fun global(key: String)
 }
 
 /**
@@ -47,13 +56,13 @@ class PhoneBrain(
         } catch (e: Exception) {
             return null
         }
-        val reply = decide(opened.command, blob, sig, idKey)
+        val reply = decide(opened.command, blob, sig, idKey, opened.screenKey)
         return FindProtocol.sealReply(opened.replyKey, reply)
     }
 
     private fun fail(error: String) = JSONObject().put("ok", false).put("error", error)
 
-    private fun decide(cmd: JSONObject, blob: ByteArray, sig: ByteArray, idKey: ByteArray): JSONObject {
+    private fun decide(cmd: JSONObject, blob: ByteArray, sig: ByteArray, idKey: ByteArray, screenKey: ByteArray): JSONObject {
         if (!FindProtocol.verifyCommand(idKey, blob, sig)) return fail("bad-signature")
         val nonce = cmd.optString("nonce")
         if (Math.abs(clock() - cmd.optLong("ts")) > MAX_SKEW_MS || nonce.isEmpty() || nonce in seen) return fail("stale")
@@ -81,6 +90,27 @@ class PhoneBrain(
                 JSONObject().put("ok", true)
             }
             "locate" -> actions.locate().put("ok", true)
+            "screen" -> {
+                if (cmd.optString("action") == "stop") {
+                    actions.stopScreen()
+                    JSONObject().put("ok", true)
+                } else {
+                    val size = actions.startScreen(screenKey) ?: return fail("no-screen")
+                    JSONObject().put("ok", true).put("w", size[0]).put("h", size[1])
+                }
+            }
+            "tap" -> {
+                actions.tap(cmd.optDouble("x"), cmd.optDouble("y"))
+                JSONObject().put("ok", true)
+            }
+            "swipe" -> {
+                actions.swipe(cmd.optDouble("x1"), cmd.optDouble("y1"), cmd.optDouble("x2"), cmd.optDouble("y2"), cmd.optInt("ms", 250))
+                JSONObject().put("ok", true)
+            }
+            "global" -> {
+                actions.global(cmd.optString("key"))
+                JSONObject().put("ok", true)
+            }
             "unpair" -> {
                 pc = null
                 actions.onPaired(null)

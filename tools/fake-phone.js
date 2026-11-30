@@ -3,19 +3,24 @@
 
 import WebSocket from 'ws';
 import { generateIdentity, sign, b64, unb64, bytesEqual } from '../public/js/protocol.js';
-import { generateBoxKey, registerSignedData, openCommand, verifyCommand, sealReply, sealReport } from '../server/device-crypto.js';
+import { generateBoxKey, registerSignedData, openCommand, verifyCommand, sealReply, sealReport, sealFrame } from '../server/device-crypto.js';
 
 const MAX_SKEW_MS = 10 * 60 * 1000;
 
 export class FakePhone {
-  constructor({ serverUrl, name = 'Pixel Test', location = { lat: 12.9716, lon: 77.5946, acc: 18 } }) {
+  constructor({ serverUrl, name = 'Pixel Test', location = { lat: 12.9716, lon: 77.5946, acc: 18 }, canScreen = true }) {
     this.serverUrl = serverUrl;
     this.name = name;
     this.location = location;
+    this.canScreen = canScreen;
     this.pc = null; // { idKey, name, box }
     this.ringing = false;
     this.seen = new Set();
     this.log = [];
+    this.taps = [];
+    this.globals = [];
+    this.screen = { w: 320, h: 680 };
+    this.screenTimer = null;
   }
 
   async start() {
@@ -47,6 +52,7 @@ export class FakePhone {
   }
 
   stop() {
+    this.stopScreen();
     this.ws?.close();
   }
 
@@ -58,7 +64,7 @@ export class FakePhone {
       this.log.push('undecryptable');
       return; // not for us: ignore silently
     }
-    const { command, replyKey } = opened;
+    const { command, replyKey, screenKey } = opened;
     const reply = (obj) => sealReply(replyKey, obj).then((blob) => this.ws.send(JSON.stringify({ t: 'reply', req: msg.req, blob: b64(blob) })));
     const idKey = unb64(msg.idKey ?? '');
     if (!(await verifyCommand(idKey, unb64(msg.blob), unb64(msg.sig)))) return reply({ ok: false, error: 'bad-signature' });
@@ -83,9 +89,45 @@ export class FakePhone {
       case 'unpair':
         this.pc = null;
         return reply({ ok: true });
+      case 'screen':
+        if (command.action === 'start') {
+          if (!this.canScreen) return reply({ ok: false, error: 'no-screen' });
+          this.startScreen(screenKey, command.w ?? 360, command.h ?? 760);
+          return reply({ ok: true, w: this.screen.w, h: this.screen.h });
+        }
+        this.stopScreen();
+        return reply({ ok: true });
+      case 'tap':
+        this.taps.push({ x: command.x, y: command.y });
+        return reply({ ok: true });
+      case 'swipe':
+        this.taps.push({ swipe: [command.x1, command.y1, command.x2, command.y2] });
+        return reply({ ok: true });
+      case 'global':
+        this.globals.push(command.key);
+        return reply({ ok: true });
       default:
         return reply({ ok: false, error: 'unknown-op' });
     }
+  }
+
+  // ---------- fake screen sharing ----------
+
+  startScreen(screenKey, w, h) {
+    this.stopScreen();
+    this.screen = { w: 320, h: 680 }; // the phone decides the real size
+    let id = 0;
+    this.screenTimer = setInterval(async () => {
+      // A tiny JPEG stand-in; the real app sends real screenshots.
+      const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, id++ & 0xff, 0, 0xff, 0xd9]);
+      const blob = await sealFrame(screenKey, this.screen.w, this.screen.h, jpeg);
+      this.ws.send(JSON.stringify({ t: 'frame', blob: b64(blob) }));
+    }, 80);
+  }
+
+  stopScreen() {
+    clearInterval(this.screenTimer);
+    this.screenTimer = null;
   }
 
   fix() {

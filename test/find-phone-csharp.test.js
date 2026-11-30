@@ -72,6 +72,19 @@ test('ring, stop and locate from the PC', { skip }, async () => {
   assert.equal(loc.battery, 54);
 });
 
+test('screen sharing: the PC starts it, receives decrypted frames, and taps reach the phone', { skip }, async () => {
+  phone.taps = [];
+  phone.globals = [];
+  const r = await pc('screen');
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(r.frames >= 2, `received ${r.frames} frames`);
+  assert.equal(r.w, phone.screen.w);
+  assert.ok(r.jpegLen > 0);
+  assert.deepEqual(phone.taps, [{ x: 0.5, y: 0.25 }]);
+  assert.deepEqual(phone.globals, ['home']);
+  assert.equal(phone.screenTimer, null, 'the phone stopped capturing after the session ended');
+});
+
 test('last seen: the PC decrypts the phone\'s stored report', { skip }, async () => {
   await phone.report();
   await new Promise((r) => setTimeout(r, 100));

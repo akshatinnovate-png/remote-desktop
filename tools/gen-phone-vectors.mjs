@@ -23,6 +23,7 @@ const reportBlob = await sealReport({ pcBoxPub: pcBox.publicRaw, report });
 console.log(JSON.stringify({
   device: { signPrivate: await pkcs8(device.privateKey), signPub: b64(device.publicRaw), code: await deviceCode(device.publicRaw), boxPrivate: await pkcs8(deviceBox.privateKey), boxPub: b64(deviceBox.publicRaw) },
   pc: { idKey: b64(pc.publicRaw), boxPrivate: await pkcs8(pcBox.privateKey), boxPub: b64(pcBox.publicRaw) },
+  pcKeys: { idPrivate: await pkcs8(pc.privateKey) },
   register: { nonce: b64(nonce), name, sig: b64(regSig) },
   command: { blob: b64(blob), sig: b64(sig), plain: command },
   reply: { blob: b64(replyBlob), plain: reply },

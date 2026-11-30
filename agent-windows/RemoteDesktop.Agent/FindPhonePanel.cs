@@ -137,12 +137,14 @@ sealed class FindPhonePanel : FlowLayoutPanel
             var ring = new PillButton("Ring", primary: true) { Danger = true };
             var stop = new PillButton("Stop");
             var locate = new PillButton("Locate");
+            var screen = new PillButton("View screen");
             _map.Enabled = false;
             var unpair = new LinkLabel { Text = "Unpair", AutoSize = true, LinkColor = Theme.Muted, ActiveLinkColor = Theme.Danger, Margin = new Padding(3, px(10), 3, 3) };
             ring.Click += async (_, _) => await Run("ring", ring);
             stop.Click += async (_, _) => await Run("stop", stop);
             locate.Click += async (_, _) => await Run("locate", locate);
             _map.Click += (_, _) => OpenMap();
+            screen.Click += (_, _) => new PhoneScreenForm(owner._config, phone).Show(FindForm());
             unpair.LinkClicked += async (_, _) =>
             {
                 if (MessageBox.Show(FindForm(), $"Unpair {phone.Name}? This PC won't be able to ring or find it any more.", "Remote Desktop", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
@@ -164,7 +166,8 @@ sealed class FindPhonePanel : FlowLayoutPanel
                 b.Margin = new Padding(0, 0, px(8), 0);
                 buttons.Controls.Add(b);
             }
-            layout.Controls.AddRange([title, code, _status, buttons, unpair]);
+            screen.Margin = new Padding(0, px(8), 0, 0);
+            layout.Controls.AddRange([title, code, _status, buttons, screen, unpair]);
             Controls.Add(layout);
         }
 

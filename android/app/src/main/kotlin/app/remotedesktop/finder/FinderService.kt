@@ -61,6 +61,7 @@ class FinderService : Service(), PhoneActions {
             ACTION_STOP_ALARM -> { alarm.stop(); return START_STICKY }
             ACTION_TEST_ALARM -> { ring("This is a test."); handler.postDelayed({ stopRinging() }, 5000); return START_STICKY }
             ACTION_UNPAIR -> { brain.forgetPc(); return START_STICKY }
+            ACTION_STOP_SHARING -> { stopScreen(); return START_STICKY }
         }
         val notification = statusNotification()
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID_STATUS, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -99,6 +100,7 @@ class FinderService : Service(), PhoneActions {
     private fun retry(ws: WebSocket, why: String) {
         if (ws != socket) return
         socket = null
+        stopScreen() // nobody can be watching any more
         if (stopped) return
         FinderState.link.value = FinderState.Link.Offline
         FinderState.message.value = why
@@ -194,6 +196,63 @@ class FinderService : Service(), PhoneActions {
 
     override fun model() = Store.defaultName()
 
+    // ---------- screen sharing (see ScreenService) ----------
+
+    @Volatile
+    private var screenKey: ByteArray? = null
+    private val screenTimeout = Runnable { stopScreen() }
+
+    override fun startScreen(screenKey: ByteArray): IntArray? {
+        val svc = ScreenService.instance ?: return null
+        this.screenKey = screenKey
+        val started = svc.startCapture { w, h, jpeg ->
+            val key = this.screenKey ?: return@startCapture
+            val ws = socket ?: return@startCapture
+            if (ws.queueSize() > 512 * 1024) return@startCapture // slow connection: skip this frame
+            val blob = FindProtocol.sealFrame(key, w, h, jpeg)
+            ws.send(JSONObject().put("t", "frame").put("blob", Crypto.b64(blob)).toString())
+        }
+        if (!started) {
+            this.screenKey = null
+            return null
+        }
+        showSharingNotification()
+        handler.removeCallbacks(screenTimeout)
+        handler.postDelayed(screenTimeout, SCREEN_MAX_MS)
+        return svc.streamSize()
+    }
+
+    override fun stopScreen() {
+        screenKey = null
+        ScreenService.instance?.stopCapture()
+        handler.removeCallbacks(screenTimeout)
+        getSystemService(NotificationManager::class.java).cancel(ID_SHARING)
+    }
+
+    override fun tap(x: Double, y: Double) {
+        ScreenService.instance?.tap(x, y)
+    }
+
+    override fun swipe(x1: Double, y1: Double, x2: Double, y2: Double, ms: Int) {
+        ScreenService.instance?.swipe(x1, y1, x2, y2, ms)
+    }
+
+    override fun global(key: String) {
+        ScreenService.instance?.global(key)
+    }
+
+    private fun showSharingNotification() {
+        val stop = PendingIntent.getService(this, 3, Intent(this, FinderService::class.java).setAction(ACTION_STOP_SHARING), PendingIntent.FLAG_IMMUTABLE)
+        val n = Notification.Builder(this, CH_SHARING)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Screen is being shared")
+            .setContentText("${store.pc?.name ?: "Your PC"} can see this screen and tap on it.")
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notification), "Stop sharing", stop).build())
+            .build()
+        getSystemService(NotificationManager::class.java).notify(ID_SHARING, n)
+    }
+
     override fun onPaired(pc: PairedPc?) {
         store.pc = pc
         FinderState.pcName.value = pc?.name
@@ -227,6 +286,10 @@ class FinderService : Service(), PhoneActions {
         const val ACTION_STOP_ALARM = "app.remotedesktop.finder.STOP_ALARM"
         const val ACTION_TEST_ALARM = "app.remotedesktop.finder.TEST_ALARM"
         const val ACTION_UNPAIR = "app.remotedesktop.finder.UNPAIR"
+        const val ACTION_STOP_SHARING = "app.remotedesktop.finder.STOP_SHARING"
+        private const val CH_SHARING = "sharing"
+        private const val ID_SHARING = 3
+        private const val SCREEN_MAX_MS = 15 * 60 * 1000L
         private const val CH_STATUS = "status"
         private const val CH_ALARM = "alarm"
         private const val ID_STATUS = 1
@@ -236,6 +299,7 @@ class FinderService : Service(), PhoneActions {
         fun channels(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(NotificationChannel(CH_STATUS, "Protection status", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
+            nm.createNotificationChannel(NotificationChannel(CH_SHARING, "Screen sharing", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) })
             nm.createNotificationChannel(NotificationChannel(CH_ALARM, "Find my phone alarm", NotificationManager.IMPORTANCE_HIGH).apply {
                 setBypassDnd(true)
                 setSound(null, null) // the alarm sound itself is played separately, at full volume

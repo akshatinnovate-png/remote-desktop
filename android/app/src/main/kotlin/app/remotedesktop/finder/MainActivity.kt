@@ -279,6 +279,12 @@ private class Check(
 
 private fun granted(context: Context, p: String) = context.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
+private fun screenSharingOn(context: Context): Boolean {
+    val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+    val me = "${context.packageName}/${ScreenService::class.java.name}"
+    return enabled.split(':').any { it.equals(me, ignoreCase = true) || it.equals("${context.packageName}/.ScreenService", ignoreCase = true) }
+}
+
 private fun checks(context: Context): List<Check> {
     val pkg = Uri.parse("package:${context.packageName}")
     val nm = context.getSystemService(NotificationManager::class.java)
@@ -299,6 +305,11 @@ private fun checks(context: Context): List<Check> {
     if (Build.VERSION.SDK_INT >= 34) {
         list += Check("Full-screen alarm", "Shows the Stop button over the lock screen.", nm.canUseFullScreenIntent(), false, Fix.Settings,
             intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg))
+    }
+    if (Build.VERSION.SDK_INT >= 30) {
+        list += Check("Screen sharing with your PC (optional)",
+            "Settings → Accessibility → Phone Finder screen sharing → On. Lets your PC see and tap this screen without asking each time.",
+            screenSharingOn(context), false, Fix.Settings, intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
     return list
 }

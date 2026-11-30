@@ -14,6 +14,7 @@ export const LABEL_CMD_SIG = 'prd-cmd-sig-v1';
 export const INFO_CMD = 'prd-cmd-v1';
 export const INFO_REPLY = 'prd-reply-v1';
 export const INFO_REPORT = 'prd-report-v1';
+export const INFO_SCREEN = 'prd-screen-v1';
 
 // ---------- pairing code: first 60 bits of SHA-256(signPub), Crockford base32 ----------
 
@@ -77,26 +78,44 @@ async function open(key, ivAndCt) {
 
 // ---------- PC -> phone command ----------
 
-// Returns { blob, sig, replyKey } — keep replyKey to read the phone's answer.
+// Returns { blob, sig, replyKey, screenKey }. replyKey reads the phone's answer;
+// screenKey decrypts screen frames when this command starts screen sharing.
 export async function sealCommand({ pcIdentityPrivate, deviceBoxPub, command, ephemeral, iv }) {
   const eph = ephemeral ?? (await generateBoxKey());
   const shared = await ecdh(eph.privateKey, deviceBoxPub);
   const key = await hkdf(shared, eph.publicRaw, INFO_CMD);
   const replyKey = await hkdf(shared, eph.publicRaw, INFO_REPLY);
+  const screenKey = await hkdf(shared, eph.publicRaw, INFO_SCREEN);
   const blob = concat(eph.publicRaw, await seal(key, utf8.encode(JSON.stringify(command)), iv));
   const sig = await sign(pcIdentityPrivate, concat(LABEL_CMD_SIG, blob));
-  return { blob, sig, replyKey };
+  return { blob, sig, replyKey, screenKey };
 }
 
-// Phone side: returns { command, replyKey } (does not check who signed: see verifyCommand).
+// Phone side: returns { command, replyKey, screenKey } (does not check who signed: see verifyCommand).
 export async function openCommand({ boxPrivate, blob }) {
   const b = toBytes(blob);
   const ephPub = b.subarray(0, 65);
   const shared = await ecdh(boxPrivate, ephPub);
   const key = await hkdf(shared, ephPub, INFO_CMD);
   const replyKey = await hkdf(shared, ephPub, INFO_REPLY);
+  const screenKey = await hkdf(shared, ephPub, INFO_SCREEN);
   const command = JSON.parse(fromUtf8.decode(await open(key, b.subarray(65))));
-  return { command, replyKey };
+  return { command, replyKey, screenKey };
+}
+
+// Screen frame: encrypted [w u16-be, h u16-be, ...jpeg]. Frames are independent images,
+// so a random IV per frame is enough (a lost or late frame is harmless).
+export async function sealFrame(screenKey, w, h, jpeg) {
+  const head = new Uint8Array(4);
+  new DataView(head.buffer).setUint16(0, w);
+  new DataView(head.buffer).setUint16(2, h);
+  return seal(screenKey, concat(head, jpeg));
+}
+
+export async function openFrame(screenKey, blob) {
+  const plain = await open(screenKey, blob);
+  const dv = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
+  return { w: dv.getUint16(0), h: dv.getUint16(2), jpeg: plain.subarray(4) };
 }
 
 export const verifyCommand = (pcIdKey, blob, sig) => verify(pcIdKey, sig, concat(LABEL_CMD_SIG, blob));
