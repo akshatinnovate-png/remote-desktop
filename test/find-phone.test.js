@@ -1,0 +1,179 @@
+// Find my phone: server routing + protocol, with a JS fake phone and a JS "PC" owner.
+// The C# PC side is covered in find-phone-csharp.test.js.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import WebSocket from 'ws';
+import { createAppServer } from '../server/index.js';
+import { generateIdentity, sign, verify, b64, unb64, concat, generateCode } from '../public/js/protocol.js';
+import { deviceCode, normalizeDeviceCode, formatDeviceCode, ownerSignedData, registerSignedData, sealCommand, openReply, openReport, generateBoxKey } from '../server/device-crypto.js';
+import { FakePhone } from '../tools/fake-phone.js';
+
+let app, wsUrl, phone, pc;
+
+before(async () => {
+  app = createAppServer({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'prd-find-')), log: () => {} });
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  wsUrl = `ws://127.0.0.1:${app.server.address().port}`;
+  // A PC that has registered its code (as the Windows agent does).
+  const identity = await generateIdentity();
+  const code = generateCode();
+  app.registry.claim(code, b64(identity.publicRaw));
+  pc = { identity, code, box: await generateBoxKey() };
+  phone = new FakePhone({ serverUrl: wsUrl });
+  await phone.start();
+});
+
+after(async () => {
+  phone.stop();
+  await app.close();
+});
+
+// Minimal PC-side client for /ws/owner.
+async function owner(identity = pc.identity, code = pc.code) {
+  const ws = new WebSocket(`${wsUrl}/ws/owner`);
+  const inbox = [];
+  const waiters = [];
+  ws.on('message', (d) => {
+    const m = JSON.parse(d.toString());
+    const i = waiters.findIndex((w) => w.match(m));
+    if (i >= 0) waiters.splice(i, 1)[0].resolve(m);
+    else inbox.push(m);
+  });
+  const next = (match) => new Promise((resolve) => {
+    const i = inbox.findIndex(match);
+    if (i >= 0) return resolve(inbox.splice(i, 1)[0]);
+    waiters.push({ match, resolve });
+  });
+  const challenge = await next((m) => m.t === 'challenge');
+  const sig = await sign(identity.privateKey, ownerSignedData(unb64(challenge.nonce), code));
+  ws.send(JSON.stringify({ t: 'auth', code, idKey: b64(identity.publicRaw), sig: b64(sig) }));
+  const res = await next((m) => m.t === 'ready' || m.t === 'denied');
+  let req = 0;
+  return {
+    ok: res.t === 'ready',
+    ws,
+    async call(msg) {
+      const id = ++req;
+      ws.send(JSON.stringify({ ...msg, req: id }));
+      return next((m) => m.req === id);
+    },
+    close: () => ws.close(),
+  };
+}
+
+async function command(o, device, op, extra = {}) {
+  const { blob, sig, replyKey } = await sealCommand({
+    pcIdentityPrivate: pc.identity.privateKey,
+    deviceBoxPub: unb64(device.boxPub),
+    command: { op, ts: Date.now(), nonce: crypto.randomUUID(), ...extra },
+  });
+  const r = await o.call({ t: 'cmd', device: device.code, blob: b64(blob), sig: b64(sig), idKey: b64(pc.identity.publicRaw) });
+  if (r.t !== 'reply') return r;
+  return openReply(replyKey, unb64(r.blob));
+}
+
+test('pairing codes are 12 Crockford base32 characters and forgiving to type', async () => {
+  const c = await deviceCode(new Uint8Array(65).fill(7));
+  assert.match(c, /^[0-9ABCDEFGHJKMNPQRSTVWXYZ]{12}$/);
+  assert.equal(normalizeDeviceCode(formatDeviceCode(c).toLowerCase()), c);
+  assert.equal(normalizeDeviceCode('oil0-0000-0000'), '011000000000');
+  assert.equal(normalizeDeviceCode('short'), null);
+});
+
+test('only the real owner of a PC code can send commands', async () => {
+  const stranger = await owner(await generateIdentity());
+  assert.equal(stranger.ok, false);
+  const good = await owner();
+  assert.equal(good.ok, true);
+  good.close();
+});
+
+test('pair, ring, stop and locate through the server', async () => {
+  const o = await owner();
+  const device = await o.call({ t: 'lookup', device: formatDeviceCode(phone.code) });
+  assert.equal(device.t, 'device');
+  assert.equal(device.name, 'Pixel Test');
+  // The PC checks the server didn't swap the phone's keys.
+  assert.equal(await deviceCode(unb64(device.signPub)), phone.code);
+  assert.ok(await verify(unb64(device.signPub), unb64(device.regSig), registerSignedData(unb64(device.regNonce), unb64(device.boxPub), device.name)));
+
+  assert.deepEqual(await command(o, device, 'ring'), { ok: false, error: 'not-paired' });
+  const paired = await command(o, device, 'pair', { pcName: 'DESKTOP-TEST', pcBox: b64(pc.box.publicRaw) });
+  assert.equal(paired.ok, true);
+  assert.equal(phone.pc.name, 'DESKTOP-TEST');
+
+  assert.deepEqual(await command(o, device, 'ring'), { ok: true });
+  assert.equal(phone.ringing, true);
+  assert.deepEqual(await command(o, device, 'stop'), { ok: true });
+  assert.equal(phone.ringing, false);
+
+  const loc = await command(o, device, 'locate');
+  assert.equal(loc.ok, true);
+  assert.equal(loc.lat, 12.9716);
+  assert.equal(loc.battery, 54);
+  o.close();
+});
+
+test('a different PC cannot control a paired phone', async () => {
+  const other = await generateIdentity();
+  const otherCode = generateCode();
+  app.registry.claim(otherCode, b64(other.publicRaw));
+  const o = await owner(other, otherCode);
+  const device = await o.call({ t: 'lookup', device: phone.code });
+  const { blob, sig, replyKey } = await sealCommand({ pcIdentityPrivate: other.privateKey, deviceBoxPub: unb64(device.boxPub), command: { op: 'ring', ts: Date.now(), nonce: 'n1' } });
+  const r = await o.call({ t: 'cmd', device: phone.code, blob: b64(blob), sig: b64(sig), idKey: b64(other.publicRaw) });
+  assert.deepEqual(await openReply(replyKey, unb64(r.blob)), { ok: false, error: 'not-paired' });
+  assert.equal(phone.ringing, false);
+  o.close();
+});
+
+test('replayed or forged commands are refused', async () => {
+  const o = await owner();
+  const device = await o.call({ t: 'lookup', device: phone.code });
+  const cmd = { op: 'ring', ts: Date.now(), nonce: 'same-nonce' };
+  const first = await sealCommand({ pcIdentityPrivate: pc.identity.privateKey, deviceBoxPub: unb64(device.boxPub), command: cmd });
+  const send = (s, sigOverride) => o.call({ t: 'cmd', device: phone.code, blob: b64(s.blob), sig: b64(sigOverride ?? s.sig), idKey: b64(pc.identity.publicRaw) });
+  assert.deepEqual(await openReply(first.replyKey, unb64((await send(first)).blob)), { ok: true });
+  // Same command again (the server, or anyone, replaying it):
+  assert.deepEqual(await openReply(first.replyKey, unb64((await send(first)).blob)), { ok: false, error: 'stale' });
+  // Old timestamp:
+  const old = await sealCommand({ pcIdentityPrivate: pc.identity.privateKey, deviceBoxPub: unb64(device.boxPub), command: { op: 'ring', ts: Date.now() - 3600_000, nonce: 'x' } });
+  assert.deepEqual(await openReply(old.replyKey, unb64((await send(old)).blob)), { ok: false, error: 'stale' });
+  // Signature that doesn't match:
+  const forged = await sealCommand({ pcIdentityPrivate: pc.identity.privateKey, deviceBoxPub: unb64(device.boxPub), command: { op: 'stop', ts: Date.now(), nonce: 'y' } });
+  const badSig = new Uint8Array(64).fill(1);
+  assert.deepEqual(await openReply(forged.replyKey, unb64((await send(forged, badSig)).blob)), { ok: false, error: 'bad-signature' });
+  await command(o, device, 'stop');
+  o.close();
+});
+
+test('"last seen" reports are stored by the server but only readable by the PC', async () => {
+  await phone.report();
+  await new Promise((r) => setTimeout(r, 100));
+  const o = await owner();
+  const last = await o.call({ t: 'last', device: phone.code });
+  assert.equal(last.online, true);
+  assert.ok(last.at > Date.now() - 10_000);
+  const report = await openReport({ pcBoxPrivate: pc.box.privateKey, blob: unb64(last.blob) });
+  assert.equal(report.lat, 12.9716);
+  // The server's copy is ciphertext.
+  assert.ok(!Buffer.from(unb64(last.blob)).toString('latin1').includes('12.9716'));
+  o.close();
+});
+
+test('commands to an offline phone report offline with the last known location', async () => {
+  const o = await owner();
+  const device = await o.call({ t: 'lookup', device: phone.code });
+  phone.stop();
+  await new Promise((r) => setTimeout(r, 150));
+  const { blob, sig } = await sealCommand({ pcIdentityPrivate: pc.identity.privateKey, deviceBoxPub: unb64(device.boxPub), command: { op: 'locate', ts: Date.now(), nonce: 'z' } });
+  const r = await o.call({ t: 'cmd', device: phone.code, blob: b64(blob), sig: b64(sig), idKey: b64(pc.identity.publicRaw) });
+  assert.equal(r.t, 'error');
+  assert.equal(r.error, 'offline');
+  assert.ok(r.last?.blob);
+  await phone.connect(); // back online for any later test
+  o.close();
+});

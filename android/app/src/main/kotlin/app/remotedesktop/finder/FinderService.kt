@@ -1,0 +1,257 @@
+package app.remotedesktop.finder
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import app.remotedesktop.findcore.Crypto
+import app.remotedesktop.findcore.FindProtocol
+import app.remotedesktop.findcore.PairedPc
+import app.remotedesktop.findcore.PhoneActions
+import app.remotedesktop.findcore.PhoneBrain
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+
+/**
+ * Runs in the background (with a permanent notification) and keeps a connection to the
+ * user's Remote Desktop server, so the paired PC can ring and locate this phone.
+ */
+class FinderService : Service(), PhoneActions {
+    private lateinit var store: Store
+    private lateinit var alarm: Alarm
+    private lateinit var locator: Locator
+    private lateinit var brain: PhoneBrain
+    private val worker = Executors.newSingleThreadExecutor()
+    private val thread = HandlerThread("finder").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val http = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
+    private var socket: WebSocket? = null
+    private var backoffMs = 2000L
+    private var stopped = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        store = Store(this)
+        alarm = Alarm(this)
+        locator = Locator(this, store)
+        brain = PhoneBrain(store.boxKey.private, this, store.pc)
+        FinderState.pcName.value = store.pc?.name
+        channels(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP_ALARM -> { alarm.stop(); return START_STICKY }
+            ACTION_TEST_ALARM -> { ring("This is a test."); handler.postDelayed({ stopRinging() }, 5000); return START_STICKY }
+            ACTION_UNPAIR -> { brain.forgetPc(); return START_STICKY }
+        }
+        val notification = statusNotification()
+        if (Build.VERSION.SDK_INT >= 34) startForeground(ID_STATUS, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(ID_STATUS, notification)
+        if (socket == null) handler.post { connect() }
+        handler.removeCallbacks(reportLoop)
+        handler.postDelayed(reportLoop, 60_000)
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        stopped = true
+        socket?.close(1000, null)
+        alarm.stop()
+        handler.removeCallbacksAndMessages(null)
+        thread.quitSafely()
+        FinderState.link.value = FinderState.Link.Off
+        super.onDestroy()
+    }
+
+    // ---------- connection ----------
+
+    private fun connect() {
+        if (stopped || store.serverUrl.isEmpty()) return
+        FinderState.link.value = FinderState.Link.Connecting
+        val request = Request.Builder().url(Store.toWebSocket(store.serverUrl) + "/ws/device").build()
+        socket = http.newWebSocket(request, object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) = onServerMessage(webSocket, text)
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = retry(webSocket, "Disconnected")
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = retry(webSocket, t.message ?: "Can't reach the server")
+        })
+    }
+
+    private fun retry(ws: WebSocket, why: String) {
+        if (ws != socket) return
+        socket = null
+        if (stopped) return
+        FinderState.link.value = FinderState.Link.Offline
+        FinderState.message.value = why
+        updateNotification()
+        handler.postDelayed({ connect() }, backoffMs)
+        backoffMs = (backoffMs * 2).coerceAtMost(60_000)
+    }
+
+    private fun onServerMessage(ws: WebSocket, text: String) {
+        val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
+        when (msg.optString("t")) {
+            "challenge" -> {
+                val sign = store.signKey
+                val box = store.boxKey
+                val name = store.deviceName
+                val sig = Crypto.sign(sign.private, FindProtocol.registerSignedData(Crypto.unb64(msg.getString("nonce")), Crypto.rawPublic(box.public), name))
+                ws.send(
+                    JSONObject().put("t", "register")
+                        .put("signPub", Crypto.b64(Crypto.rawPublic(sign.public)))
+                        .put("boxPub", Crypto.b64(Crypto.rawPublic(box.public)))
+                        .put("name", name)
+                        .put("sig", Crypto.b64(sig)).toString(),
+                )
+            }
+            "registered" -> {
+                backoffMs = 2000
+                FinderState.link.value = FinderState.Link.Online
+                FinderState.message.value = ""
+                updateNotification()
+            }
+            "register-failed" -> FinderState.message.value = "The server refused this phone: ${msg.optString("reason")}"
+            "cmd" -> worker.execute {
+                // Locating can take a few seconds: answer off the connection thread.
+                val reply = runCatching {
+                    brain.handle(Crypto.unb64(msg.getString("blob")), Crypto.unb64(msg.getString("sig")), Crypto.unb64(msg.optString("idKey")))
+                }.getOrNull() ?: return@execute
+                ws.send(JSONObject().put("t", "reply").put("req", msg.getString("req")).put("blob", Crypto.b64(reply)).toString())
+            }
+        }
+    }
+
+    // Every 30 minutes, leave an encrypted "last seen" location with the server.
+    private val reportLoop = object : Runnable {
+        override fun run() {
+            worker.execute { sendReport() }
+            handler.postDelayed(this, REPORT_EVERY_MS)
+        }
+    }
+
+    private fun sendReport() {
+        val ws = socket ?: return
+        if (store.pc == null || !locator.hasPermission()) return
+        val fix = locator.locate(30_000)
+        if (!fix.has("lat")) return
+        val blob = brain.report(fix) ?: return
+        ws.send(JSONObject().put("t", "report").put("blob", Crypto.b64(blob)).toString())
+    }
+
+    // ---------- PhoneActions ----------
+
+    override fun ring(message: String) {
+        handler.post { alarm.start() }
+        val full = Intent(this, AlarmActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(AlarmActivity.EXTRA_MESSAGE, message)
+            .putExtra(AlarmActivity.EXTRA_PC, store.pc?.name ?: "your PC")
+        val pi = PendingIntent.getActivity(this, 1, full, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 2, Intent(this, FinderService::class.java).setAction(ACTION_STOP_ALARM), PendingIntent.FLAG_IMMUTABLE)
+        val n = Notification.Builder(this, CH_ALARM)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("This phone is ringing")
+            .setContentText(message.ifEmpty { "Its owner is looking for it." })
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setFullScreenIntent(pi, true)
+            .setContentIntent(pi)
+            .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notification), "Stop", stop).build())
+            .setOngoing(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(ID_ALARM, n)
+        // Also try to show the screen directly (works when the app is allowed to start activities).
+        runCatching { startActivity(full) }
+    }
+
+    override fun stopRinging() {
+        handler.post { alarm.stop() }
+        getSystemService(NotificationManager::class.java).cancel(ID_ALARM)
+        sendBroadcast(Intent(AlarmActivity.ACTION_CLOSE).setPackage(packageName))
+    }
+
+    override fun locate(): JSONObject = locator.locate()
+
+    override fun deviceName() = store.deviceName
+
+    override fun model() = Store.defaultName()
+
+    override fun onPaired(pc: PairedPc?) {
+        store.pc = pc
+        FinderState.pcName.value = pc?.name
+        updateNotification()
+    }
+
+    // ---------- notifications ----------
+
+    private fun statusNotification(): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val pcName = store.pc?.name
+        val text = when (FinderState.link.value) {
+            FinderState.Link.Online -> if (pcName != null) "Protected · $pcName can ring and find this phone" else "Ready to pair · code ${FindProtocol.formatCode(store.code)}"
+            FinderState.Link.Offline -> "Reconnecting to your server…"
+            else -> "Connecting…"
+        }
+        return Notification.Builder(this, CH_STATUS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Phone Finder")
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun updateNotification() {
+        getSystemService(NotificationManager::class.java).notify(ID_STATUS, statusNotification())
+    }
+
+    companion object {
+        const val ACTION_STOP_ALARM = "app.remotedesktop.finder.STOP_ALARM"
+        const val ACTION_TEST_ALARM = "app.remotedesktop.finder.TEST_ALARM"
+        const val ACTION_UNPAIR = "app.remotedesktop.finder.UNPAIR"
+        private const val CH_STATUS = "status"
+        private const val CH_ALARM = "alarm"
+        private const val ID_STATUS = 1
+        private const val ID_ALARM = 2
+        private const val REPORT_EVERY_MS = 30 * 60 * 1000L
+
+        fun channels(context: Context) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel(CH_STATUS, "Protection status", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
+            nm.createNotificationChannel(NotificationChannel(CH_ALARM, "Find my phone alarm", NotificationManager.IMPORTANCE_HIGH).apply {
+                setBypassDnd(true)
+                setSound(null, null) // the alarm sound itself is played separately, at full volume
+            })
+        }
+
+        fun start(context: Context) {
+            context.startForegroundService(Intent(context, FinderService::class.java))
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, FinderService::class.java))
+        }
+
+        fun send(context: Context, action: String) {
+            context.startService(Intent(context, FinderService::class.java).setAction(action))
+        }
+    }
+}

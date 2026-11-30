@@ -15,6 +15,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { Registry } from './registry.js';
 import { RateLimiter } from './ratelimit.js';
 import { loadVapidKeys, PushSender, validSubscription } from './push.js';
+import { DeviceHub } from './devices.js';
 import { normalizeCode, registerSignedData, verify, unb64, PROTOCOL_VERSION } from '../public/js/protocol.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -60,6 +61,8 @@ export function createAppServer({
   const vapid = loadVapidKeys(dataDir, process.env, log);
   const push = new PushSender({ keys: vapid, ...(pushSend ? { send: pushSend } : {}) });
   const alertLimiter = new RateLimiter({ limit: 60, windowMs: 3_600_000 });
+  const hub = new DeviceHub({ dataDir, registry, log });
+  const deviceLimiter = new RateLimiter({ limit: 30, windowMs: 60_000 });
   const phoneLimiter = new RateLimiter({ limit: 30, windowMs: 60_000 });
   const agentLimiter = new RateLimiter({ limit: 30, windowMs: 60_000 });
   const newCodeLimiter = new RateLimiter({ limit: 10, windowMs: 3_600_000 });
@@ -79,7 +82,9 @@ export function createAppServer({
   // (notify messages carry a push subscription, well under 64 KB)
   const phoneWss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   const relayWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
-  const allWss = [agentWss, phoneWss, relayWss];
+  const deviceWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 });
+  const ownerWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 });
+  const allWss = [agentWss, phoneWss, relayWss, deviceWss, ownerWss];
 
   const clientIp = (req) => {
     if (trustProxy) {
@@ -121,6 +126,18 @@ export function createAppServer({
       if (!originAllowed(req)) return reject('403 Forbidden');
       if (!phoneLimiter.take(ip)) return reject('429 Too Many Requests');
       phoneWss.handleUpgrade(req, socket, head, (ws) => onPhone(ws, url.searchParams.get('code'), ip));
+    } else if (url.pathname === '/ws/device') {
+      if (!deviceLimiter.take(ip)) return reject('429 Too Many Requests');
+      deviceWss.handleUpgrade(req, socket, head, (ws) => {
+        markAlive(ws);
+        hub.onDevice(ws);
+      });
+    } else if (url.pathname === '/ws/owner') {
+      if (!deviceLimiter.take(ip)) return reject('429 Too Many Requests');
+      ownerWss.handleUpgrade(req, socket, head, (ws) => {
+        markAlive(ws);
+        hub.onOwner(ws);
+      });
     } else if (url.pathname === '/ws/relay') {
       relayWss.handleUpgrade(req, socket, head, (ws) => onRelay(ws, url.searchParams.get('sid'), url.searchParams.get('token')));
     } else {
@@ -320,12 +337,13 @@ export function createAppServer({
 
   async function close() {
     clearInterval(heartbeat);
-    for (const l of [phoneLimiter, agentLimiter, newCodeLimiter, alertLimiter]) l.stop();
+    for (const l of [phoneLimiter, agentLimiter, newCodeLimiter, alertLimiter, deviceLimiter]) l.stop();
+    hub.stop();
     for (const wss of allWss) for (const ws of wss.clients) ws.terminate();
     await new Promise((resolve) => server.close(resolve));
   }
 
-  return { server, close, registry, agents };
+  return { server, close, registry, agents, hub };
 }
 
 function sendJson(ws, obj) {

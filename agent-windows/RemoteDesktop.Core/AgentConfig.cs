@@ -21,6 +21,10 @@ public sealed class AgentConfig
 
     public bool HasAi => !string.IsNullOrWhiteSpace(GroqApiKey);
 
+    // Find my phone: this PC's key for reading phones' location reports, and the paired phones.
+    public string PhoneBoxPkcs8 { get; set; } = "";
+    public List<PairedPhone> Phones { get; set; } = [];
+
     static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     public bool HasPassword => !string.IsNullOrEmpty(PasswordKey) && !string.IsNullOrEmpty(PasswordSalt) && PasswordIterations > 0;
@@ -81,6 +85,24 @@ public sealed class AgentConfig
     }
 
     public string Fingerprint() => Protocol.Fingerprint(IdentityPublicRaw());
+
+    public ECDiffieHellman LoadPhoneBoxKey()
+    {
+        if (string.IsNullOrEmpty(PhoneBoxPkcs8))
+        {
+            using var k = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+            PhoneBoxPkcs8 = Convert.ToBase64String(k.ExportPkcs8PrivateKey());
+        }
+        var key = ECDiffieHellman.Create();
+        key.ImportPkcs8PrivateKey(Convert.FromBase64String(PhoneBoxPkcs8), out _);
+        return key;
+    }
+
+    public byte[] PhoneBoxPublicRaw()
+    {
+        using var k = LoadPhoneBoxKey();
+        return Protocol.ExportRawPublic(k.ExportParameters(false));
+    }
 
     // "https://example.com/" -> "wss://example.com"
     public static string ToWebSocketUrl(string serverUrl)

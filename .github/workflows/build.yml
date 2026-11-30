@@ -35,8 +35,6 @@ jobs:
     name: Windows app (.exe)
     needs: test
     runs-on: windows-latest
-    permissions:
-      contents: write # to publish a release when a version tag (v1.2.3) is pushed
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -48,15 +46,74 @@ jobs:
           name: RemoteDesktop-windows
           path: build/windows/RemoteDesktop.exe
           if-no-files-found: error
-      - name: Publish GitHub release (version tag pushed, or version given when run manually)
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_version != '')
-        shell: pwsh
+
+  android:
+    name: Android app (.apk)
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_PASSWORD: remote-desktop-finder
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      # The signing key lives in the Actions cache so every build is signed the same way
+      # and installs over the previous version.
+      - name: Restore signing key
+        uses: actions/cache@v4
+        with:
+          path: android/release.keystore
+          key: android-release-keystore-v1
+      - name: Create signing key (first build only)
+        run: |
+          if [ ! -f android/release.keystore ]; then
+            keytool -genkeypair -keystore android/release.keystore -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" \
+              -alias finder -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Remote Desktop Phone Finder"
+          fi
+      - name: Test the protocol module
+        working-directory: android
+        run: ./gradlew --no-daemon -p findcore test
+      - name: Build the APK
+        working-directory: android
+        env:
+          SIGNING_KEYSTORE: ${{ github.workspace }}/android/release.keystore
+          SIGNING_STORE_PASSWORD: ${{ env.KEYSTORE_PASSWORD }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: ${{ inputs.release_version || '0.0.0-dev' }}
+        run: ./gradlew --no-daemon :app:assembleRelease
+      - run: cp android/app/build/outputs/apk/release/app-release.apk PhoneFinder.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneFinder-android
+          path: PhoneFinder.apk
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_version != '')
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create the release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Create the release with the .exe and the .apk
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_version || github.ref_name }}
         run: |
-          $hash = (Get-FileHash build/windows/RemoteDesktop.exe -Algorithm SHA256).Hash.ToLower()
-          Copy-Item .github/release-notes.md notes.md
-          Add-Content notes.md "`nSHA-256 of RemoteDesktop.exe: ``$hash``"
-          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "Version must look like v1.2.3, got '$env:TAG'" }
-          gh release create $env:TAG build/windows/RemoteDesktop.exe --target $env:GITHUB_SHA --title "Remote Desktop $env:TAG" --notes-file notes.md --prerelease
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "Version must look like v1.2.3, got '$TAG'"; exit 1; fi
+          cp .github/release-notes.md notes.md
+          {
+            echo
+            echo "SHA-256 of RemoteDesktop.exe: \`$(sha256sum dist/RemoteDesktop-windows/RemoteDesktop.exe | cut -d' ' -f1)\`"
+            echo
+            echo "SHA-256 of PhoneFinder.apk: \`$(sha256sum dist/PhoneFinder-android/PhoneFinder.apk | cut -d' ' -f1)\`"
+          } >> notes.md
+          gh release create "$TAG" dist/RemoteDesktop-windows/RemoteDesktop.exe dist/PhoneFinder-android/PhoneFinder.apk \
+            --target "$GITHUB_SHA" --title "Remote Desktop $TAG" --notes-file notes.md --prerelease

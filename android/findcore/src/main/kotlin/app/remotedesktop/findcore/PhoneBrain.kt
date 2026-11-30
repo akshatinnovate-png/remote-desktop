@@ -1,0 +1,101 @@
+package app.remotedesktop.findcore
+
+import java.security.PrivateKey
+import org.json.JSONObject
+
+/** The PC this phone is paired with. */
+data class PairedPc(val idKey: ByteArray, val name: String, val box: ByteArray) {
+    override fun equals(other: Any?) = other is PairedPc && idKey.contentEquals(other.idKey)
+    override fun hashCode() = idKey.contentHashCode()
+}
+
+/** What the phone can do; implemented by the Android service (and fakes in tests). */
+interface PhoneActions {
+    /** Loud alarm; message (may be empty) is shown on screen for whoever finds the phone. */
+    fun ring(message: String)
+    fun stopRinging()
+    /** Current position etc. as JSON: lat, lon, acc, at, locOn, battery, charging, provider. */
+    fun locate(): JSONObject
+    fun deviceName(): String
+    fun model(): String
+    fun onPaired(pc: PairedPc?)
+}
+
+/**
+ * Decides what to do with each command from the server: decrypt, check it is from the
+ * paired PC (or a first pairing), reject replays, run it, and encrypt the answer.
+ * Mirrors tools/fake-phone.js.
+ */
+class PhoneBrain(
+    private val boxPrivate: PrivateKey,
+    private val actions: PhoneActions,
+    initialPc: PairedPc?,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    var pc: PairedPc? = initialPc
+        private set
+    private val seen = LinkedHashSet<String>()
+
+    companion object {
+        const val MAX_SKEW_MS = 10 * 60 * 1000L
+    }
+
+    /** Returns the encrypted reply, or null when the command wasn't for us (ignore it). */
+    fun handle(blob: ByteArray, sig: ByteArray, idKey: ByteArray): ByteArray? {
+        val opened = try {
+            FindProtocol.openCommand(boxPrivate, blob)
+        } catch (e: Exception) {
+            return null
+        }
+        val reply = decide(opened.command, blob, sig, idKey)
+        return FindProtocol.sealReply(opened.replyKey, reply)
+    }
+
+    private fun fail(error: String) = JSONObject().put("ok", false).put("error", error)
+
+    private fun decide(cmd: JSONObject, blob: ByteArray, sig: ByteArray, idKey: ByteArray): JSONObject {
+        if (!FindProtocol.verifyCommand(idKey, blob, sig)) return fail("bad-signature")
+        val nonce = cmd.optString("nonce")
+        if (Math.abs(clock() - cmd.optLong("ts")) > MAX_SKEW_MS || nonce.isEmpty() || nonce in seen) return fail("stale")
+        seen.add(nonce)
+        if (seen.size > 500) seen.remove(seen.first())
+
+        val current = pc
+        val op = cmd.optString("op")
+        if (current != null && !current.idKey.contentEquals(idKey)) return fail("not-paired")
+        if (current == null && op != "pair") return fail("not-paired")
+
+        return when (op) {
+            "pair" -> {
+                val paired = PairedPc(idKey, cmd.optString("pcName", "PC"), Crypto.unb64(cmd.getString("pcBox")))
+                pc = paired
+                actions.onPaired(paired)
+                JSONObject().put("ok", true).put("name", actions.deviceName()).put("model", actions.model())
+            }
+            "ring" -> {
+                actions.ring(cmd.optString("message").take(200))
+                JSONObject().put("ok", true)
+            }
+            "stop" -> {
+                actions.stopRinging()
+                JSONObject().put("ok", true)
+            }
+            "locate" -> actions.locate().put("ok", true)
+            "unpair" -> {
+                pc = null
+                actions.onPaired(null)
+                JSONObject().put("ok", true)
+            }
+            else -> fail("unknown-op")
+        }
+    }
+
+    /** The user unpaired on the phone itself. */
+    fun forgetPc() {
+        pc = null
+        actions.onPaired(null)
+    }
+
+    /** Last-seen report for the paired PC, or null if not paired. */
+    fun report(fix: JSONObject): ByteArray? = pc?.let { FindProtocol.sealReport(it.box, fix) }
+}

@@ -1,0 +1,50 @@
+{
+  "device": {
+    "signPrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgu6xVSNlRgRWApmo/t2AWFgq5kL6FsOXKoVugsoUiTSShRANCAASNZqkPkDtQXys3zf4t5pWllvTqneNyGLHNOqcdzFsC46FzZ9u0stnSi534VCMwPvxkIeX630Bgxc83CxJ/HkiG",
+    "signPub": "BI1mqQ+QO1BfKzfN/i3mlaWW9Oqd43IYsc06px3MWwLjoXNn27Sy2dKLnfhUIzA+/GQh5frfQGDFzzcLEn8eSIY=",
+    "code": "D97QVERBTZR4",
+    "boxPrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgZBfICs1rFYpqpzpTa3sHMjbf/7uTb6r3Lx0eKL+Aru6hRANCAAQheMrenYyFH9pmZapwCziaTTrvxbQn62sCAR1kdvMv/wc0DBtxOqtxbVvct1SJoPWk6N/4whVSnadCCzPWCmQr",
+    "boxPub": "BCF4yt6djIUf2mZlqnALOJpNOu/FtCfrawIBHWR28y//BzQMG3E6q3FtW9y3VImg9aTo3/jCFVKdp0ILM9YKZCs="
+  },
+  "pc": {
+    "idKey": "BJpCAOI23uKaUgyCiPfUbag+jTPXfAtqzrhfHYUvxAXFQaXenj7K2mCuJRqzqdk4xpJ3/drx8Y6mPVnayVgXJHs=",
+    "boxPrivate": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgBqiUkFWwyhhNju2doXxzOTd1J/4cSLS6p61Mm6BJe5ChRANCAAS5S3XUb2ffRd5XQh1Gq5RI77Rj4uAV49rPhtSA7z45noTJp3AdXKUf3ItfDfpA03CxfiuUm4KV52QTeIHQFRkc",
+    "boxPub": "BLlLddRvZ99F3ldCHUarlEjvtGPi4BXj2s+G1IDvPjmehMmncB1cpR/ci18N+kDTcLF+K5SbgpXnZBN4gdAVGRw="
+  },
+  "register": {
+    "nonce": "W2BujM9HwiFYnYQX/CqgQRWtReu+KE1AVdmGv1daSPk=",
+    "name": "Pixel 8 Pro",
+    "sig": "tBYSJKrIi5fVHvLsTeeLMuAjCleRWZ7/4qOcoUhxyKUuXp+C40inVpY6NrHNl95YgIvW9ZxDuH3gRDWFOu4Y6A=="
+  },
+  "command": {
+    "blob": "BNM0VM+5TnJRKq2Vh9WTlZNIBP3Hqkh8DLbsy6p7+/wYEGjC1JjhzZWSmOOrGhuoRZj+zQ5zB4MWdqNpppIcc54BR6KPXbP+czDxZ/5bmUSJzAX7juQWg5C+taPBg7DJ6h8p0GM5brrizMt1KN6fKW4sw7MVqmX3JVF0Ls5bkZEb/5x9Gn6pxSNqmK0cT3HnulkUE1672nDcEHAXWmDRBiJIidN7RqJNXG8X4lj09QhH2MzatXKfosB+/LKOBapASn9wZ5h73QN5KN28bRtA6flhrACoI2k7tisk7d5B3evcpgMBPakP9V+lrjRoGAj2lsOUHWVAso2DC9Amb1eX7hcTNdGjY1xmkQ==",
+    "sig": "l3TZbTFOZ+Msd2pS3oedCaINduv5+yZl5pLTKSrzazYZAfh+dkzjG59+T/uRo4kzN0xipYNU9dCmQgxw6+Pnnw==",
+    "plain": {
+      "op": "pair",
+      "ts": 1764400000000,
+      "nonce": "abc123",
+      "pcName": "DESKTOP-TEST",
+      "pcBox": "BLlLddRvZ99F3ldCHUarlEjvtGPi4BXj2s+G1IDvPjmehMmncB1cpR/ci18N+kDTcLF+K5SbgpXnZBN4gdAVGRw="
+    }
+  },
+  "reply": {
+    "blob": "25PGvgQi92htc86vutgpHZaZ/7C97XRtTL54+b00/VwYSReCEXfk0HVgAfFPMoqhBJVXApWnoHA/Qnf9vm0EMl5yUTp0oXeG+XGXbYMvt9GpLg==",
+    "plain": {
+      "ok": true,
+      "name": "Pixel 8 Pro",
+      "model": "Pixel 8 Pro"
+    }
+  },
+  "report": {
+    "blob": "BGyDS6ZqJoRKByVYNWJNj7ryqbw4EiGvlPZGthVPiAtjKkVgFFX7TbDUOwD7k66yH7udLaPEjqc25YJiQ4G3NrHTy1eOPpmPj9Fe9S8sdK9kRk8h+Yb2jvAmxC0gccsfpvnYzxuOIY9NgzypoicKHUJQoT7dHPL6Xb7zRK/IN8Qvnr8ZCjZeptHbh6B3SIfKSliKcWvMpgICX5Lf0usA6Iwl6iBag4HUdAuFZKq5/T4dQM6r0x0MqROOetWuJk12pa7H",
+    "plain": {
+      "lat": 12.9716,
+      "lon": 77.5946,
+      "acc": 18.5,
+      "at": 1764400000000,
+      "battery": 54,
+      "charging": false,
+      "locOn": true
+    }
+  }
+}

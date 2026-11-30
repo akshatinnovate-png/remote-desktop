@@ -1,0 +1,59 @@
+package app.remotedesktop.findcore
+
+import java.security.PrivateKey
+import org.json.JSONObject
+
+/** Find-my-phone protocol, phone side (see docs/FIND-MY-PHONE.md). */
+object FindProtocol {
+    private const val CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    private const val LABEL_DEVICE = "prd-device-v1"
+    private const val LABEL_CMD_SIG = "prd-cmd-sig-v1"
+
+    /** First 60 bits of SHA-256(signPub) as 12 Crockford base32 characters. */
+    fun deviceCode(signPub: ByteArray): String {
+        val h = Crypto.sha256(signPub)
+        var bits = 0L
+        for (i in 0 until 8) bits = (bits shl 8) or (h[i].toLong() and 0xff)
+        bits = bits ushr 4
+        return buildString { for (i in 11 downTo 0) append(CROCKFORD[((bits ushr (i * 5)) and 31).toInt()]) }
+    }
+
+    fun formatCode(c: String) = if (c.length == 12) "${c.substring(0, 4)}-${c.substring(4, 8)}-${c.substring(8)}" else c
+
+    fun registerSignedData(nonce: ByteArray, boxPub: ByteArray, name: String) =
+        Crypto.concat(Crypto.ascii(LABEL_DEVICE), nonce, boxPub, Crypto.utf8(name))
+
+    class OpenedCommand(val command: JSONObject, val replyKey: ByteArray)
+
+    /** Decrypts a command sent to this phone. Throws if it wasn't encrypted for our box key. */
+    fun openCommand(boxPrivate: PrivateKey, blob: ByteArray): OpenedCommand {
+        val ephPub = blob.copyOfRange(0, 65)
+        val shared = Crypto.ecdh(boxPrivate, ephPub)
+        val key = Crypto.hkdf(shared, ephPub, "prd-cmd-v1")
+        val replyKey = Crypto.hkdf(shared, ephPub, "prd-reply-v1")
+        val plain = Crypto.open(key, blob.copyOfRange(65, blob.size))
+        return OpenedCommand(JSONObject(String(plain, Charsets.UTF_8)), replyKey)
+    }
+
+    fun verifyCommand(pcIdKey: ByteArray, blob: ByteArray, sig: ByteArray) =
+        Crypto.verify(pcIdKey, sig, Crypto.concat(Crypto.ascii(LABEL_CMD_SIG), blob))
+
+    fun sealReply(replyKey: ByteArray, reply: JSONObject, iv: ByteArray = Crypto.randomBytes(12)) =
+        Crypto.seal(replyKey, Crypto.utf8(reply.toString()), iv)
+
+    fun openReply(replyKey: ByteArray, blob: ByteArray) = JSONObject(String(Crypto.open(replyKey, blob), Charsets.UTF_8))
+
+    /** A location report only the paired PC can read (stored by the server as "last seen"). */
+    fun sealReport(pcBoxPub: ByteArray, report: JSONObject): ByteArray {
+        val eph = Crypto.generateKeyPair()
+        val ephPub = Crypto.rawPublic(eph.public)
+        val key = Crypto.hkdf(Crypto.ecdh(eph.private, pcBoxPub), ephPub, "prd-report-v1")
+        return ephPub + Crypto.seal(key, Crypto.utf8(report.toString()))
+    }
+
+    fun openReport(pcBoxPrivate: PrivateKey, blob: ByteArray): JSONObject {
+        val ephPub = blob.copyOfRange(0, 65)
+        val key = Crypto.hkdf(Crypto.ecdh(pcBoxPrivate, ephPub), ephPub, "prd-report-v1")
+        return JSONObject(String(Crypto.open(key, blob.copyOfRange(65, blob.size)), Charsets.UTF_8))
+    }
+}

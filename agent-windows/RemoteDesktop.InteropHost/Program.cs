@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using RemoteDesktop.Core;
 
 if (args.FirstOrDefault() == "--selftest") return SelfTest.Run();
+if (args.FirstOrDefault() == "--phone") return await PhoneCli.Run(args);
 
 var opts = new Dictionary<string, string>();
 for (int i = 0; i + 1 < args.Length; i += 2) opts[args[i].TrimStart('-')] = args[i + 1];
@@ -156,4 +157,43 @@ sealed class FakeHost(string filesRoot, byte[]? image) : IAgentHost
     public string UploadFolder() => Path.Combine(filesRoot, "uploads");
 
     public IReadOnlyList<string> SearchRoots() => [filesRoot];
+}
+
+// Find-my-phone from the PC side, for tests:
+//   --phone <pair|ring|stop|locate|last> --state FILE --device CODE  (the state's PC must be registered)
+static class PhoneCli
+{
+    public static async Task<int> Run(string[] args)
+    {
+        var op = args[1];
+        var opts = new Dictionary<string, string>();
+        for (int i = 2; i + 1 < args.Length; i += 2) opts[args[i].TrimStart('-')] = args[i + 1];
+        var cfg = AgentConfig.Load(opts["state"])!;
+        try
+        {
+            await using var link = await PhoneLink.ConnectAsync(cfg);
+            JsonNode? result;
+            if (op == "pair")
+            {
+                var phone = await link.PairAsync(opts["device"]);
+                cfg.Phones.RemoveAll(p => p.Code == phone.Code);
+                cfg.Phones.Add(phone);
+                cfg.Save(opts["state"]);
+                result = new JsonObject { ["ok"] = true, ["code"] = phone.Code, ["name"] = phone.Name };
+            }
+            else
+            {
+                var phone = cfg.Phones.Single(p => p.Code == PhoneLink.NormalizeCode(opts["device"]));
+                result = op == "last" ? await link.LastSeenAsync(phone) : await link.CommandAsync(phone, op);
+            }
+            cfg.Save(opts["state"]); // keeps the generated report key
+            Console.WriteLine("RESULT " + (result?.ToJsonString() ?? "null"));
+            return 0;
+        }
+        catch (PhoneException ex)
+        {
+            Console.WriteLine("RESULT " + new JsonObject { ["ok"] = false, ["exception"] = ex.Message }.ToJsonString());
+            return 0;
+        }
+    }
 }
